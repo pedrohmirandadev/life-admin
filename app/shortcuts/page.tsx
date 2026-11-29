@@ -20,15 +20,15 @@ interface Action {
 }
 
 const ACTIONS: Action[] = [
-  { id: 'expense', title: 'Add an expense', phrase: 'Add expense', method: 'POST', path: '/api/siri/expense', ask: 'What did you spend?', example: '“45,90 mercado” or “card 120 uber”. Say “card” to use the credit card.' },
-  { id: 'reminder', title: 'Add a reminder', phrase: 'Add reminder', method: 'POST', path: '/api/siri/reminder', ask: 'Remind you of what?', example: '“pagar IPTU sexta”, “call mom tomorrow”, “dentista 15/12”. Without a date it is tomorrow.' },
+  { id: 'expense', title: 'Add an expense', phrase: 'Life expense', method: 'POST', path: '/api/siri/expense', ask: 'What did you spend?', example: '“45,90 mercado” or “card 120 uber”. Say “card” to use the credit card.' },
+  { id: 'reminder', title: 'Add a reminder', phrase: 'Life reminder', method: 'POST', path: '/api/siri/reminder', ask: 'Remind you of what?', example: '“pagar IPTU sexta”, “call mom tomorrow”, “dentista 15/12”. Without a date it is tomorrow.' },
   { id: 'gift', title: 'Save a gift idea', phrase: 'Gift idea', method: 'POST', path: '/api/siri/gift', ask: 'Who and what?', example: '“Mãe: perfume”. The person must already exist in Gifts.' },
   { id: 'summary', title: 'Money summary', phrase: 'Money summary', method: 'GET', path: '/api/siri/summary', ask: null, example: 'Spent this month, lowest balance in 30 days and your next bill.' },
   { id: 'house', title: 'House fund progress', phrase: 'House fund', method: 'GET', path: '/api/siri/house', ask: null, example: 'How much you have saved and whether you are on track.' },
 ];
 
 export default function ShortcutsPage() {
-  const { openForm, toast, confirm, showDialog, closeDialog } = useApp();
+  const { openForm, toast, confirm } = useApp();
   const [lastKey, setLastKey] = useState<string | null>(null);
   const { data, error, reload } = useLoad(async () => (await get<{ tokens: ApiToken[] }>('/api/shortcuts/tokens')).tokens);
   const origin = typeof location === 'undefined' ? '' : location.origin;
@@ -36,18 +36,6 @@ export default function ShortcutsPage() {
   const copy = async (text: string): Promise<void> => {
     try { await navigator.clipboard.writeText(text); toast('Copied'); } catch { toast('Copy it by hand', 'bad'); }
   };
-
-  const showKey = (token: string): void => showDialog(
-    <div>
-      <h2>Your Shortcuts key</h2>
-      <p className="small warn">This is the only time you will see this key. Copy it now and paste it into your Shortcut. Anyone with it can add expenses and read your summary, so don’t share it. You can revoke it any time.</p>
-      <code className="link">{token}</code>
-      <div className="actions">
-        <button onClick={() => { void copy(token); }}>Copy key</button>
-        <button className="secondary" onClick={closeDialog}>Done</button>
-      </div>
-    </div>,
-  );
 
   const createKey = (): void => openForm({
     title: 'New Shortcuts key',
@@ -57,14 +45,17 @@ export default function ShortcutsPage() {
       const r = await post<{ token: string; api_token: ApiToken }>('/api/shortcuts/tokens', { name: str(v.name) });
       setLastKey(r.token);
       reload();
-      setTimeout(() => showKey(r.token), 50); // the form dialog closes right after onSubmit
     },
   });
 
   const revoke = async (k: ApiToken): Promise<void> => {
     if (!(await confirm(`Revoke “${k.name}”? Shortcuts using it will stop working.`, { confirmLabel: 'Revoke', danger: true }))) return;
-    await del(`/api/shortcuts/tokens/${encodeURIComponent(k.id)}`);
-    reload();
+    try {
+      await del(`/api/shortcuts/tokens/${encodeURIComponent(k.id)}`);
+      reload();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not revoke the key', 'bad');
+    }
   };
 
   if (error) return <><PageHeader title="Siri & Shortcuts" /><ErrorCard error={error} retry={reload} /></>;
@@ -74,7 +65,19 @@ export default function ShortcutsPage() {
 
   return (
     <>
-      <PageHeader title="Siri & Shortcuts" subtitle="Talk to Life Admin: “Hey Siri, add expense”" action={<button onClick={createKey}>New key</button>} />
+      <PageHeader title="Siri & Shortcuts" subtitle="Talk to Life Admin: “Hey Siri, Life expense”" action={<button onClick={createKey}>New key</button>} />
+
+      {lastKey && (
+        <div className="card">
+          <h2>New key</h2>
+          <p className="small warn">This is the only time you will see this key. Copy it now and paste it into your Shortcut. Anyone with it can add expenses and read your summary, so don’t share it. You can revoke it any time.</p>
+          <code className="link">{lastKey}</code>
+          <div className="actions">
+            <button onClick={() => { void copy(lastKey); }}>Copy key</button>
+            <button className="secondary" onClick={() => setLastKey(null)}>Done</button>
+          </div>
+        </div>
+      )}
 
       <Section title="Keys" />
       {data.length === 0 ? (
@@ -91,7 +94,7 @@ export default function ShortcutsPage() {
 
       <Section title="Build the Shortcuts" />
       <div className="card">
-        <p className="small">Each action is one Shortcut in the Shortcuts app on your iPhone. The shortcut’s name is what you say to Siri. {lastKey ? 'Your new key is filled in below (until you leave this page).' : 'Replace <your key> with a key you copied when creating it.'}</p>
+        <p className="small">Each action is one Shortcut in the Shortcuts app on your iPhone. The shortcut’s name is what you say to Siri. {lastKey ? 'Your new key is filled in below until you tap Done.' : 'Replace <your key> with a key you copied when creating it.'}</p>
       </div>
 
       {ACTIONS.map((a) => (

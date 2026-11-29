@@ -4,38 +4,61 @@
 import { addDays, fmt, isValidDate, weekday } from '../core/dates.ts';
 
 /**
- * "45,90", "45.90", "R$ 1.234,56", "1.234" → minor units. A separator followed by 1-2 digits at the end is
- * the decimal mark; exactly three digits after a separator groups thousands. Anything else is rejected.
+ * "45,90", "45.90", "R$ 1.234,56", "1.234" → minor units. Rules:
+ * - both '.' and ',' present: the last one is the decimal mark (1-2 digits after it), the other groups thousands;
+ * - one kind once: 1-2 digits after = decimal, exactly 3 = thousands, anything else rejected;
+ * - one kind repeated: thousands only;
+ * - thousands groups are exactly 3 digits after a 1-3 digit head, and the head is never "0".
  */
 export function parseAmountToken(input: string): number {
   const s = input.trim().replace(/R\$|US\$|\$/g, '').replace(/\s/g, '');
   if (!/^\d[\d.,]*$/.test(s)) throw new Error('not an amount');
+  const last = Math.max(s.lastIndexOf('.'), s.lastIndexOf(','));
   let intPart = s, frac = '';
-  const lastSep = Math.max(s.lastIndexOf('.'), s.lastIndexOf(','));
-  if (lastSep >= 0) {
-    const after = s.slice(lastSep + 1);
-    if (after.length > 0 && after.length <= 2) {
-      intPart = s.slice(0, lastSep);
+  let thousands: string | null = null;
+  if (last >= 0) {
+    const dec = s[last]!;
+    const after = s.slice(last + 1);
+    const hasBoth = s.includes('.') && s.includes(',');
+    const count = s.split(dec).length - 1;
+    if (hasBoth) {
+      if (after.length < 1 || after.length > 2 || count !== 1) throw new Error('ambiguous amount');
+      thousands = dec === '.' ? ',' : '.';
+      intPart = s.slice(0, last);
       frac = after;
-    } else if (after.length !== 3) {
+    } else if (count > 1) {
+      thousands = dec;
+    } else if (after.length >= 1 && after.length <= 2) {
+      intPart = s.slice(0, last);
+      frac = after;
+    } else if (after.length === 3) {
+      thousands = dec;
+    } else {
       throw new Error('ambiguous amount');
     }
   }
-  const groups = intPart.split(/[.,]/);
-  const head = groups[0] ?? '';
-  if (groups.length > 1 && (groups.slice(1).some((g) => g.length !== 3) || head.length === 0 || head.length > 3)) {
-    throw new Error('ambiguous amount');
+  let digits = intPart;
+  if (thousands) {
+    const groups = intPart.split(thousands);
+    const head = groups[0]!;
+    if (groups.length < 2 || !/^\d{1,3}$/.test(head) || head === '0' || groups.slice(1).some((g) => !/^\d{3}$/.test(g))) {
+      throw new Error('ambiguous amount');
+    }
+    digits = groups.join('');
   }
-  const minor = Number(groups.join('')) * 100 + Number((frac + '00').slice(0, 2));
+  if (!/^\d+$/.test(digits)) throw new Error('ambiguous amount');
+  const minor = Number(digits) * 100 + Number((frac + '00').slice(0, 2));
   if (!Number.isSafeInteger(minor)) throw new Error('amount too large');
   return minor;
 }
 
 const AMOUNT_RE = /(?:R\$|US\$|\$)?\s*\d[\d.,]*/g;
-const CARD_WORDS = new Set(['card', 'cartao', 'credito', 'credit', 'nubank']);
+const CARD_WORDS = new Set(['card', 'cartao', 'credito', 'credit']);
+const DEBIT_WORDS = new Set(['debito', 'debit']);
 const FILLER = new Set(['reais', 'real', 'r$', 'no', 'na', 'de', 'em', 'com', 'at', 'on', 'for', 'paid', 'gastei', 'paguei', 'spent']);
 
 const plain = (s: string): string => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+const trimPunct = (s: string): string => s.replace(/^[\s.,;:!?]+|[\s.,;:!?]+$/g, '');
 
 export interface ParsedExpense { amountMinor: number; accountId: 'acc_main' | 'acc_card'; payee: string }
 
@@ -52,14 +75,15 @@ export function parseExpenseText(text: string): ParsedExpense {
   }
   if (amountMinor <= 0) throw new Error('The amount must be more than zero.');
   const rest = (text.slice(0, m.index) + ' ' + text.slice((m.index ?? 0) + m[0].length)).split(/\s+/).filter(Boolean);
-  let accountId: ParsedExpense['accountId'] = 'acc_main';
+  let card = false, debit = false;
   const words: string[] = [];
   for (const w of rest) {
     const k = plain(w).replace(/[^\p{L}$]/gu, '');
-    if (CARD_WORDS.has(k)) accountId = 'acc_card';
+    if (DEBIT_WORDS.has(k)) debit = true;
+    else if (CARD_WORDS.has(k)) card = true;
     else if (!FILLER.has(k)) words.push(w);
   }
-  return { amountMinor, accountId, payee: words.join(' ').trim().slice(0, 120) };
+  return { amountMinor, accountId: card && !debit ? 'acc_card' : 'acc_main', payee: trimPunct(words.join(' ')).slice(0, 120) };
 }
 
 // ---- reminder dates
@@ -68,48 +92,98 @@ const WEEKDAYS: Record<string, number> = {
   wednesday: 3, quarta: 3, 'quarta-feira': 3, thursday: 4, quinta: 4, 'quinta-feira': 4,
   friday: 5, sexta: 5, 'sexta-feira': 5, saturday: 6, sabado: 6,
 };
-const LEAD_IN = new Set(['on', 'next', 'by', 'for', 'na', 'no', 'em', 'para', 'pra', 'ate', 'dia', 'proxima', 'proximo']);
+const MONTHS: Record<string, number> = {
+  janeiro: 1, jan: 1, january: 1, fevereiro: 2, fev: 2, february: 2, feb: 2, marco: 3, mar: 3, march: 3,
+  abril: 4, abr: 4, april: 4, apr: 4, maio: 5, mai: 5, may: 5, junho: 6, jun: 6, june: 6, julho: 7, jul: 7, july: 7,
+  agosto: 8, ago: 8, august: 8, aug: 8, setembro: 9, set: 9, september: 9, sep: 9, sept: 9,
+  outubro: 10, out: 10, october: 10, oct: 10, novembro: 11, nov: 11, november: 11, dezembro: 12, dez: 12, december: 12, dec: 12,
+};
+const LEAD_IN = new Set(['on', 'next', 'by', 'for', 'na', 'no', 'em', 'para', 'pra', 'ate', 'dia', 'proxima', 'proximo', 'este', 'esta']);
 const LEAD_VERBS = /^(?:(?:please\s+)?remind me(?: to| of)?|(?:por favor\s+)?(?:me\s+)?lembr(?:ar|a|e)(?: de| que)?)\s+/i;
 
 export interface ParsedReminder { title: string; date: string; matched: boolean }
 
+const key = (t: string | undefined): string => plain(t ?? '').replace(/[.,;!?]+$/, '');
+
+/** Build a date from day/month/optional year; invalid or explicitly past dates throw a speakable error. */
+function makeDate(day: number, month: number, year: number | null, today: string): string {
+  const ty = Number(today.slice(0, 4));
+  const bad = new Error('That date does not exist. Please say a valid date.');
+  if (year !== null) {
+    const d = fmt(year, month, day);
+    if (!isValidDate(d)) throw bad;
+    if (d < today) throw new Error('That date is in the past. Please say a future date.');
+    return d;
+  }
+  let d = fmt(ty, month, day);
+  if (!isValidDate(d)) throw bad;
+  if (d < today) {
+    d = fmt(ty + 1, month, day);
+    if (!isValidDate(d)) throw bad;
+  }
+  return d;
+}
+
+const yearOf = (t: string | undefined): number | null => (t && /^\d{4}$/.test(key(t)) ? Number(key(t)) : null);
+
+/** An explicit date starting at token i: dd/mm[/yy(yy)], "15 de dezembro [de 2027]", "december 15[, 2027]". */
+function explicitDateAt(tokens: string[], i: number, today: string): { date: string; len: number } | null {
+  const k = key(tokens[i]);
+  const slash = /^(\d{1,2})\/(\d{1,2})(?:\/(\d{2}|\d{4}))?$/.exec(k);
+  if (slash) {
+    const y = slash[3] ? (slash[3].length === 2 ? 2000 + Number(slash[3]) : Number(slash[3])) : null;
+    return { date: makeDate(Number(slash[1]), Number(slash[2]), y, today), len: 1 };
+  }
+  if (/^\d{1,2}(?:st|nd|rd|th|o)?$/.test(k)) {
+    let j = i + 1;
+    if (['de', 'of'].includes(key(tokens[j]))) j++;
+    const mo = MONTHS[key(tokens[j])];
+    if (mo) {
+      j++;
+      let y: number | null = null;
+      if (key(tokens[j]) === 'de' && yearOf(tokens[j + 1])) { y = yearOf(tokens[j + 1]); j += 2; }
+      else if (yearOf(tokens[j])) { y = yearOf(tokens[j]); j++; }
+      return { date: makeDate(parseInt(k, 10), mo, y, today), len: j - i };
+    }
+    return null;
+  }
+  const mo = MONTHS[k];
+  if (mo && /^\d{1,2}(?:st|nd|rd|th)?$/.test(key(tokens[i + 1]))) {
+    let j = i + 2;
+    let y: number | null = null;
+    if (yearOf(tokens[j])) { y = yearOf(tokens[j]); j++; }
+    return { date: makeDate(parseInt(key(tokens[i + 1]), 10), mo, y, today), len: j - i };
+  }
+  return null;
+}
+
 /** Find a date phrase in `text`; returns the title with the phrase removed. Default: tomorrow. */
 export function parseReminderText(text: string, today: string): ParsedReminder {
   const tokens = text.trim().replace(LEAD_VERBS, '').split(/\s+/).filter(Boolean);
-  let date: string | null = null;
-  let at = -1;
-  const [ty] = today.split('-').map(Number) as [number];
-  for (let i = 0; i < tokens.length && date === null; i++) {
-    const raw = tokens[i]!;
-    const k = plain(raw).replace(/[.,;!?]+$/, '');
-    if (k === 'today' || k === 'hoje') date = today;
-    else if (k === 'tomorrow' || k === 'amanha') date = addDays(today, 1);
-    else if (k in WEEKDAYS) {
-      const diff = ((WEEKDAYS[k]! - weekday(today) + 7) % 7) || 7;
-      date = addDays(today, diff);
-    } else {
-      const d = /^(\d{1,2})\/(\d{1,2})(?:\/(\d{2}|\d{4}))?$/.exec(k);
-      if (d) {
-        const day = Number(d[1]), month = Number(d[2]);
-        let y = d[3] ? (d[3].length === 2 ? 2000 + Number(d[3]) : Number(d[3])) : ty;
-        let cand = fmt(y, month, day);
-        if (!isValidDate(cand)) throw new Error('That date does not exist.');
-        if (!d[3] && cand < today) {
-          y += 1;
-          cand = fmt(y, month, day);
-          if (!isValidDate(cand)) throw new Error('That date does not exist.');
-        }
-        date = cand;
-      }
-    }
-    if (date !== null) at = i;
+  let found: { date: string; at: number; len: number } | null = null;
+
+  // Priority: explicit date > today/tomorrow > weekday.
+  for (let i = 0; i < tokens.length && !found; i++) {
+    const e = explicitDateAt(tokens, i, today);
+    if (e) found = { date: e.date, at: i, len: e.len };
   }
-  if (date === null) {
-    const title = tokens.join(' ');
-    return { title, date: addDays(today, 1), matched: false };
+  for (let i = 0; i < tokens.length && !found; i++) {
+    const k = key(tokens[i]);
+    if (k === 'today' || k === 'hoje') found = { date: today, at: i, len: 1 };
+    else if (k === 'tomorrow' || k === 'amanha') found = { date: addDays(today, 1), at: i, len: 1 };
   }
-  let from = at;
-  while (from > 0 && LEAD_IN.has(plain(tokens[from - 1]!))) from--;
-  const title = [...tokens.slice(0, from), ...tokens.slice(at + 1)].join(' ').replace(/^[\s,:;-]+|[\s,:;-]+$/g, '');
-  return { title, date, matched: true };
+  for (let i = 0; i < tokens.length && !found; i++) {
+    const k = key(tokens[i]);
+    const wd = WEEKDAYS[k];
+    if (wd === undefined) continue;
+    if (key(tokens[i + 1]) === 'via') continue; // "segunda via do boleto" = second copy, not Monday
+    const len = key(tokens[i + 1]) === 'feira' && !k.includes('-') ? 2 : 1;
+    found = { date: addDays(today, ((wd - weekday(today) + 7) % 7) || 7), at: i, len };
+  }
+  if (!found) return { title: tokens.join(' '), date: addDays(today, 1), matched: false };
+
+  let from = found.at;
+  while (from > 0 && LEAD_IN.has(key(tokens[from - 1]))) from--;
+  const title = trimPunct([...tokens.slice(0, from), ...tokens.slice(found.at + found.len)].join(' ')).replace(/^[-\s]+|[-\s]+$/g, '');
+  return { title, date: found.date, matched: true };
 }

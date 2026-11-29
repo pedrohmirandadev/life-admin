@@ -44,10 +44,10 @@ before(async () => {
 test('amount parsing table', () => {
   const ok: [string, number][] = [
     ['45,90', 4590], ['45.90', 4590], ['R$ 1.234,56', 123456], ['1,234.56', 123456], ['120', 12000],
-    ['1.234', 123400], ['0,5', 50], ['R$45', 4500],
+    ['1.234', 123400], ['0,5', 50], ['R$45', 4500], ['1.234.567', 123456700], ['1234,56', 123456], ['0,99', 99],
   ];
   for (const [s, n] of ok) assert.equal(parseAmountToken(s), n, s);
-  for (const bad of ['12.34.56', '1,2,3', '1234,5678', '12.3456', '1.23.456', 'abc']) {
+  for (const bad of ['12.34.56', '1,2,3', '1234,5678', '12.3456', '1.23.456', 'abc', '1.234,567', '0,500', '0.999', '1,234.5.6', '1.2,345']) {
     assert.throws(() => parseAmountToken(bad), /./, bad);
   }
 });
@@ -58,6 +58,11 @@ test('expense phrases', () => {
   assert.deepEqual(parseExpenseText('card 120 uber'), { amountMinor: 12000, accountId: 'acc_card', payee: 'uber' });
   assert.deepEqual(parseExpenseText('R$ 1.234,56 aluguel'), { amountMinor: 123456, accountId: 'acc_main', payee: 'aluguel' });
   assert.equal(parseExpenseText('50 reais no cartão de crédito padaria').accountId, 'acc_card');
+  assert.equal(parseExpenseText('5 mercado.').payee, 'mercado');
+  assert.equal(parseExpenseText('45,90 mercado.').payee, 'mercado');
+  assert.deepEqual(parseExpenseText('débito 30 padaria'), { amountMinor: 3000, accountId: 'acc_main', payee: 'padaria' });
+  assert.deepEqual(parseExpenseText('30 cartão débito padaria'), { amountMinor: 3000, accountId: 'acc_main', payee: 'padaria' });
+  assert.equal(parseExpenseText('30 nubank padaria').payee, 'nubank padaria');
   assert.throws(() => parseExpenseText('mercado'), /amount/);
   assert.throws(() => parseExpenseText('12 uber 30'), /more than one/);
   assert.throws(() => parseExpenseText('12.34.56 mercado'), /ambiguous/);
@@ -82,6 +87,27 @@ test('reminder dates (today = Sunday 2026-11-29)', () => {
   assert.equal(parseReminderText('lembrar de pagar luz', today).date, '2026-11-30'); // default tomorrow
   assert.equal(parseReminderText('lembrar de pagar luz', today).title, 'pagar luz');
   assert.throws(() => parseReminderText('x 31/02', today), /exist/);
+  // relative words and explicit dates beat weekdays; "segunda via" is not Monday
+  assert.deepEqual(parseReminderText('pedir segunda via do boleto amanhã', today),
+    { title: 'pedir segunda via do boleto', date: '2026-11-30', matched: true });
+  assert.deepEqual(parseReminderText('pedir segunda via do boleto 10/12', today),
+    { title: 'pedir segunda via do boleto', date: '2026-12-10', matched: true });
+  assert.equal(parseReminderText('reunião segunda feira', today).date, '2026-11-30');
+  assert.equal(parseReminderText('reunião sexta amanhã', today).date, '2026-11-30');
+  assert.equal(parseReminderText('reunião sexta 15/12', today).date, '2026-12-15');
+  // month names, pt and en
+  for (const t of ['pagar 15 de dezembro', 'pagar 15 dezembro', 'pay december 15', 'pay 15 dec', 'pagar dia 15 de dez']) {
+    const r = parseReminderText(t, today);
+    assert.equal(r.date, '2026-12-15', t);
+    assert.ok(/^pagar$|^pay$/.test(r.title), `${t} → ${r.title}`);
+  }
+  assert.equal(parseReminderText('viagem 3 de março de 2027', today).date, '2027-03-03');
+  assert.equal(parseReminderText('trip march 3', today).date, '2027-03-03');
+  // invalid / past
+  assert.throws(() => parseReminderText('x 29/02/2027', today), /exist/);
+  assert.throws(() => parseReminderText('x 29/02', today), /exist/);
+  assert.throws(() => parseReminderText('x 01/01/2026', today), /past/);
+  assert.throws(() => parseReminderText('x 10 de janeiro de 2025', today), /past/);
 });
 
 test('speech money is pt-BR', () => {
@@ -223,4 +249,45 @@ test('revoked key: every siri endpoint answers 401', async () => {
   for (const [m, p] of [['GET', '/api/siri/summary'], ['GET', '/api/siri/house'], ['POST', '/api/siri/expense'], ['POST', '/api/siri/reminder'], ['POST', '/api/siri/gift']] as const) {
     assert.equal((await siri(k.data.token, m, p, m === 'POST' ? { text: 'x' } : undefined)).status, 401, p);
   }
+});
+
+test('siri summary: ignores deleted rows, savings and card payments; house uses house_plan goal', async () => {
+  const today = todayIn(DEFAULT_SETTINGS.timezone);
+  const ins = (id: string, cat: string, amt: number, deleted: string | null) => env.DB.prepare(
+    `INSERT INTO transactions (id, date, amount_minor, currency, category_id, payee, created_at, deleted_at, account_id) VALUES (?, ?, ?, 'BRL', ?, 'x', ?, ?, 'acc_main')`)
+    .bind(id, today, amt, cat, new Date().toISOString(), deleted).run();
+  await ins('t_del', 'cat_other', -99900, new Date().toISOString());
+  await ins('t_sav', 'cat_savings', -50000, null);
+  await ins('t_card', 'cat_card_payment', -70000, null);
+  const r = await siri(key, 'GET', '/api/siri/summary');
+  assert.equal(r.data.data.spent_minor, 16590);
+});
+
+test('siri house: house_plan.goal_id wins over the first active goal', async () => {
+  const g2 = await cookied('POST', '/api/goals', {
+    name: 'Trip', target_minor: 1_000_000, start_minor: 100_000,
+    start_month: '2026-11', target_month: '2027-12', monthly_return: '0.0075', deposit_day: 5,
+  });
+  await env.DB.prepare("INSERT OR REPLACE INTO house_plan (id, goal_id, updated_at) VALUES ('main', ?, ?)").bind(g2.data.goal.id, new Date().toISOString()).run();
+  const r = await siri(key, 'GET', '/api/siri/house');
+  assert.match(r.data.speech, /^Your trip has R\$ 1\.000, 10% of R\$ 10\.000/);
+});
+
+test('siri expense: missing/archived account is refused without saving', async () => {
+  await env.DB.prepare("UPDATE accounts SET archived = 1 WHERE id = 'acc_card'").run();
+  const n = (await env.DB.prepare('SELECT COUNT(*) AS n FROM transactions').first<{ n: number }>())!.n;
+  const r = await siri(key, 'POST', '/api/siri/expense', { text: 'card 10 uber' });
+  assert.equal(r.data.ok, false);
+  assert.equal(r.data.speech, "I don't have a card account in Life Admin.");
+  assert.equal((await env.DB.prepare('SELECT COUNT(*) AS n FROM transactions').first<{ n: number }>())!.n, n);
+  await env.DB.prepare("UPDATE accounts SET archived = 0 WHERE id = 'acc_card'").run();
+});
+
+test('siri: unexpected failures are still a ShortcutReply', async () => {
+  const saved = env.DB;
+  env.DB = new Proxy(saved, { get: (t, k) => (k === 'prepare' ? (sql: string) => { if (sql.includes('INSERT INTO reminders')) throw new Error('boom'); return t.prepare(sql); } : (t as never)[k]) }) as typeof saved;
+  const r = await siri(key, 'POST', '/api/siri/reminder', { text: 'x amanhã' });
+  env.DB = saved;
+  assert.equal(r.data.ok, false);
+  assert.match(r.data.speech, /Something went wrong/);
 });

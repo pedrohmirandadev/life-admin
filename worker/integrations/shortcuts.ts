@@ -73,12 +73,21 @@ async function expense(ctx: Ctx): Promise<Response> {
   let p;
   try { p = parseExpenseText(text); } catch (e) { return reply((e as Error).message, false); }
 
+  const acct = await first<{ id: string }>(env, 'SELECT id FROM accounts WHERE id = ? AND archived = 0', p.accountId);
+  if (!acct) {
+    return reply(p.accountId === 'acc_card' ? "I don't have a card account in Life Admin." : "I don't have a main account in Life Admin.", false);
+  }
   const categoryId = await finance.guessCategory(env, p.payee, -p.amountMinor);
   const tx = await finance.insertTransaction(env, settings, {
     date: todayIn(settings.timezone), amountMinor: -p.amountMinor, categoryId, payee: p.payee || null, note: 'Siri',
   });
-  // Ensure the account (insertTransaction may not know about accounts yet).
-  await run(env, 'UPDATE transactions SET account_id = ? WHERE id = ?', p.accountId, tx.id);
+  // TODO(money merge): pass accountId to insertTransaction instead of this follow-up UPDATE.
+  try {
+    await run(env, 'UPDATE transactions SET account_id = ? WHERE id = ?', p.accountId, tx.id);
+  } catch {
+    await run(env, 'DELETE FROM transactions WHERE id = ?', tx.id).catch(() => undefined);
+    return reply('I could not save that expense. Please try again.', false, undefined, 500);
+  }
 
   const cat = await first<{ name: string }>(env, 'SELECT name FROM categories WHERE id = ?', categoryId);
   const catName = cat?.name ?? 'Other';
@@ -101,10 +110,11 @@ async function summary(ctx: Ctx): Promise<Response> {
   const { env, settings } = ctx;
   const today = todayIn(settings.timezone);
   const month = today.slice(0, 7);
+  // Same rule as /api/finance/summary: live expense-kind categories only (no transfers, savings or card payments).
   const row = await first<{ total: number | null }>(env,
-    `SELECT SUM(-amount_minor) AS total FROM transactions
-      WHERE amount_minor < 0 AND category_id != 'cat_transfer' AND date >= ? AND date <= ?`, monthStart(today), `${month}-31`);
-  const spent = row?.total ?? 0;
+    `SELECT SUM(t.amount_minor) AS total FROM transactions t JOIN categories c ON c.id = t.category_id
+      WHERE t.deleted_at IS NULL AND c.kind = 'expense' AND substr(t.date, 1, 7) = ?`, month);
+  const spent = -(row?.total ?? 0);
   const parts: string[] = [];
   const data: Record<string, unknown> = { spent_minor: spent };
 
@@ -125,8 +135,11 @@ async function summary(ctx: Ctx): Promise<Response> {
     }
   } catch { /* optional */ }
 
-  const agenda = await internal(ctx, 'GET', `/api/agenda?from=${today}&days=60`);
-  const items = (agenda.data.items as AgendaItem[] | undefined) ?? [];
+  let items: AgendaItem[] = [];
+  try {
+    const agenda = await internal(ctx, 'GET', `/api/agenda?from=${today}&days=60`);
+    items = (agenda.data.items as AgendaItem[] | undefined) ?? [];
+  } catch { /* the next-bill sentence is optional */ }
   const next = items.filter((i) => i.module === 'finance' && (i.kind === 'bill_due' || i.kind === 'subscription_renewal') && i.date >= today)
     .sort((a, b) => a.date.localeCompare(b.date))[0];
   if (next) {
@@ -176,7 +189,8 @@ async function gift(ctx: Ctx): Promise<Response> {
 async function house(ctx: Ctx): Promise<Response> {
   const res = await internal(ctx, 'GET', '/api/goals');
   const goals = (res.data.goals as GoalWithPlan[] | undefined) ?? [];
-  const g = goals.find((x) => x.status === 'active') ?? goals[0];
+  const plan = await first<{ goal_id: string | null }>(ctx.env, "SELECT goal_id FROM house_plan WHERE id = 'main'").catch(() => null);
+  const g = (plan?.goal_id ? goals.find((x) => x.id === plan.goal_id) : undefined) ?? goals.find((x) => x.status === 'active') ?? goals[0];
   if (!g) return reply('You have no savings goal yet. Create one in the app.', false);
   const { settings } = ctx;
   const pct = Math.round(g.plan.progress * 100);
@@ -187,6 +201,17 @@ async function house(ctx: Ctx): Promise<Response> {
   else if (g.plan.status === 'on_track') speech += " You're on track.";
   else speech += ' Your plan has not started yet.';
   return reply(speech, true, { goal_id: g.id, balance_minor: g.plan.balance_now_minor, target_minor: g.target_minor, progress: g.plan.progress, status: g.plan.status });
+}
+
+/** Every /api/siri/* failure is still a ShortcutReply, so Siri always has something to say. */
+function safe(h: (ctx: Ctx) => Promise<Response>): (ctx: Ctx) => Promise<Response> {
+  return async (ctx) => {
+    try {
+      return await h(ctx);
+    } catch (e) {
+      return reply('Something went wrong. Please try again in the app.', false, undefined, e instanceof HttpError ? e.status : 500);
+    }
+  };
 }
 
 // ---- keys
@@ -217,9 +242,9 @@ export function register(router: Router): void {
     return json({ ok: true });
   });
 
-  router.post('/api/siri/expense', expense);
-  router.get('/api/siri/summary', summary);
-  router.post('/api/siri/reminder', reminder);
-  router.post('/api/siri/gift', gift);
-  router.get('/api/siri/house', house);
+  router.post('/api/siri/expense', safe(expense));
+  router.get('/api/siri/summary', safe(summary));
+  router.post('/api/siri/reminder', safe(reminder));
+  router.post('/api/siri/gift', safe(gift));
+  router.get('/api/siri/house', safe(house));
 }
