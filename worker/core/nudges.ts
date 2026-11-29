@@ -18,6 +18,11 @@ const SEVERITY_ORDER: Record<Nudge['severity'], number> = { bad: 0, warn: 1, inf
 
 /** Every provider's nudges minus dismissed/snoozed ones, most severe first. One failing provider never hides the rest. */
 export async function collectNudges(providers: NudgeProvider[], env: Env, settings: Settings, now: Date = new Date()): Promise<Nudge[]> {
+  return (await collectNudgesDetailed(providers, env, settings, now)).nudges;
+}
+
+/** Like collectNudges, plus which providers failed this time (so callers can tell "gone" from "unknown"). */
+export async function collectNudgesDetailed(providers: NudgeProvider[], env: Env, settings: Settings, now: Date = new Date()): Promise<{ nudges: Nudge[]; failedModules: string[] }> {
   const today = todayIn(settings.timezone, now);
   const results = await Promise.allSettled(providers.map((p) => p.listNudges(env, settings)));
   const state = await all<{ id: string; status: string; until_date: string | null }>(env, 'SELECT id, status, until_date FROM nudge_state');
@@ -25,14 +30,16 @@ export async function collectNudges(providers: NudgeProvider[], env: Env, settin
     .filter((s) => s.status === 'dismissed' || (s.status === 'snoozed' && !!s.until_date && s.until_date > today))
     .map((s) => s.id));
   const seen = new Map<string, Nudge>();
+  const failedModules: string[] = [];
   results.forEach((r, i) => {
     if (r.status === 'rejected') {
       console.error(`Nudge provider "${providers[i]!.module}" failed`);
+      failedModules.push(providers[i]!.module);
       return;
     }
     for (const n of r.value) if (!hidden.has(n.id) && !seen.has(n.id)) seen.set(n.id, n);
   });
-  return [...seen.values()].sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]);
+  return { nudges: [...seen.values()].sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]), failedModules };
 }
 
 export function register(router: Router, providers: NudgeProvider[]): void {

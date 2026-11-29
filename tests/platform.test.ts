@@ -2,7 +2,7 @@
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { handle, runScheduled } from '../worker/index.ts';
-import { collectNudges, type NudgeProvider } from '../worker/core/nudges.ts';
+import { collectNudges, collectNudgesDetailed, type NudgeProvider } from '../worker/core/nudges.ts';
 import { normalizePayee } from '../worker/core/text.ts';
 import { randomToken, sha256Hex } from '../worker/core/auth.ts';
 import { getSettings } from '../worker/core/db.ts';
@@ -56,6 +56,8 @@ test('nudges: collect sorts by severity, dedupes ids and survives a failing prov
   ];
   const list = await collectNudges(providers, env, await getSettings(env));
   assert.deepEqual(list.map((n) => n.id), ['a2', 'c1', 'a1']);
+  const detailed = await collectNudgesDetailed(providers, env, await getSettings(env));
+  assert.deepEqual(detailed.failedModules, ['b']);
 });
 
 test('nudges: dismiss hides for good, snooze hides until the date, undo brings it back', async () => {
