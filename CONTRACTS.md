@@ -111,6 +111,12 @@ FeedToken         { id, tokenHash, createdAt, revokedAt? }
   mark; a lone leading "0" group is rejected ("0,500", "1.234,567", "1,234,56" → error).
 - Push: `push_log` gains status/attempts/payload/due_at (0005_push.sql); failed sends are retried hourly for 24 h;
   at most 40 push requests per run.
+- Import: when a source has no ids, ref = fast 53-bit hash of `date|amount|title (lowercased, trimmed, spaces
+  collapsed, digits kept)|n-th occurrence` — digits kept so card instalments ("Parcela 4/10" vs "5/10") stay distinct.
+  At most 2,000 rows per commit; ≤ 40 D1 queries per request. Undo soft-deletes; re-importing restores rows of undone
+  batches. A statement balance only re-anchors when its date ≥ the account's anchor_date.
+- Nudges: price_increase only for subscriptions. Forecast: accounts with no balance ever set don't count towards the
+  start balance; with none set, `days` is empty and `stale_accounts` lists them.
 
 ## Contract change log
 - v0 — initial draft shipped with the agent kit.
@@ -262,6 +268,12 @@ Endpoints:
   mark; a lone leading "0" group is rejected ("0,500", "1.234,567", "1,234,56" → error).
 - Push: `push_log` gains status/attempts/payload/due_at (0005_push.sql); failed sends are retried hourly for 24 h;
   at most 40 push requests per run.
+- Import: when a source has no ids, ref = fast 53-bit hash of `date|amount|title (lowercased, trimmed, spaces
+  collapsed, digits kept)|n-th occurrence` — digits kept so card instalments ("Parcela 4/10" vs "5/10") stay distinct.
+  At most 2,000 rows per commit; ≤ 40 D1 queries per request. Undo soft-deletes; re-importing restores rows of undone
+  batches. A statement balance only re-anchors when its date ≥ the account's anchor_date.
+- Nudges: price_increase only for subscriptions. Forecast: accounts with no balance ever set don't count towards the
+  start balance; with none set, `days` is empty and `stale_accounts` lists them.
 
 ## Contract change log
 - v2 — accounts, import, budgets, recurring income, forecast, nudges, house plan, rates, push, Shortcuts keys,
