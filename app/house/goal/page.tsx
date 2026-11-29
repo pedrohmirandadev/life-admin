@@ -31,7 +31,9 @@ function GoalPlan() {
       <div className="card">
         <h2>Monthly plan</h2>
         <p className="muted small">
-          Tap a month to log what you saved. Expected return {(Number(g.monthly_return) * 100).toFixed(2)}% a month
+          Tap a month to log what you saved. Return used: about {(Number(g.plan.monthly_return_used ?? g.monthly_return) * 100).toFixed(2).replace('.', ',')}% a month
+          {g.plan.rate_source === 'cdi' ? ` (${Math.round(Number(g.cdi_percent) * 100)}% of CDI${g.tax_mode === 'exempt' ? ', tax-exempt' : ' after tax'})` : ''}
+          {g.plan.rate_source === 'cdi_unavailable' ? ' (CDI not available yet, using your fixed estimate)' : ''}
           {g.where_kept ? ` · ${g.where_kept}` : ''}. Returns are estimates, not guarantees.
         </p>
         <div className="table-wrap">
@@ -56,7 +58,7 @@ function GoalPlan() {
       </div>
       <div className="actions">
         <button className="danger" onClick={async () => {
-          if (await confirm(`Delete “${g.name}” and its history?`)) { await del(`/api/goals/${g.id}`); router.push('/money'); }
+          if (await confirm(`Delete “${g.name}” and its history?`)) { await del(`/api/goals/${g.id}`); router.push('/house'); }
         }}>Delete goal</button>
       </div>
     </>
