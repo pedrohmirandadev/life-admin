@@ -5,7 +5,7 @@ import { json, readJson, str, notFound, HttpError, badRequest } from '../core/ht
 import { all, first, run, newId, nowIso, changes } from '../core/db.ts';
 import { addDays, diffDays, todayIn, tzOffsetMinutes } from '../core/dates.ts';
 import { collectItems, expandItems } from '../core/timed-items.ts';
-import { collectNudges } from '../core/nudges.ts';
+import { collectNudgesDetailed } from '../core/nudges.ts';
 import type { Router } from '../core/router.ts';
 import type { NudgeProvider } from '../core/nudges.ts';
 import type { TimedItemProvider } from '../core/timed-items.ts';
@@ -340,7 +340,9 @@ export async function dispatchNotifications(env: Env, settings: Settings, deps: 
     }
   }
 
-  const nudges = await collectNudges(deps.nudgeProviders, env, settings, now);
+  const { nudges, failedModules } = await collectNudgesDetailed(deps.nudgeProviders, env, settings, now);
+  // A provider that failed this run can't tell us its nudges are gone: leave those rows pending (24 h cap still applies).
+  const unknown = (key: string): boolean => failedModules.some((m) => key.startsWith(`nudge:${m}:`));
   for (const n of nudges) {
     if (!n.push) continue;
     const key = `nudge:${n.id}`;
@@ -353,7 +355,9 @@ export async function dispatchNotifications(env: Env, settings: Settings, deps: 
     "SELECT key, due_at FROM push_log WHERE status = 'pending' ORDER BY due_at");
   for (const row of pending) {
     const payload = valid.get(row.key);
-    if (!payload || (row.due_at && nowMs - Date.parse(row.due_at) > 24 * 3600 * 1000)) {
+    const tooOld = !!row.due_at && nowMs - Date.parse(row.due_at) > 24 * 3600 * 1000;
+    if (!payload && !tooOld && unknown(row.key)) continue;
+    if (!payload || tooOld) {
       // gone (dismissed, deleted, skipped) or too old: never send it
       await run(env, "UPDATE push_log SET status = 'expired', payload = NULL WHERE key = ? AND status = 'pending'", row.key);
       continue;

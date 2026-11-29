@@ -405,6 +405,23 @@ test('retry re-checks state: dismissed nudge is not sent, alert payload is re-st
   assert.equal(st?.status, 'expired');
 });
 
+test('a nudge whose provider fails on the retry run stays pending and goes out once it is back', async () => {
+  const dev = newDevice();
+  await addDevice(dev);
+  let broken = false;
+  const n: Nudge = { id: 'finance:k1', module: 'finance', kind: 'other' as Nudge['kind'], severity: 'warn', title: 'Low balance soon', body: null, push: true, actions: [] };
+  const deps = { providers: [], nudgeProviders: [{ module: 'finance', listNudges: async () => { if (broken) throw new Error('db'); return [n]; } }], fetchImpl };
+  respond = () => 500;
+  await dispatchNotifications(env, settings, deps, new Date('2026-12-11T12:05:00Z'));
+  respond = () => 201;
+  broken = true;
+  assert.equal((await dispatchNotifications(env, settings, deps, new Date('2026-12-11T13:05:00Z'))).sent, 0);
+  const st = await env.DB.prepare("SELECT status FROM push_log WHERE key = 'nudge:finance:k1'").bind().first<{ status: string }>();
+  assert.equal(st?.status, 'pending');
+  broken = false;
+  assert.equal((await dispatchNotifications(env, settings, deps, new Date('2026-12-11T14:05:00Z'))).sent, 1);
+});
+
 test('overlapping runs send once', async () => {
   await addDevice(newDevice());
   const deps = { providers: [provider(bill('2026-12-10', [-540]))], nudgeProviders: [], fetchImpl };

@@ -293,6 +293,8 @@ export interface ImportPreview {
   counts: { new: number; duplicate: number; error: number };
   /** Statement balance when the file carries one (OFX LEDGERBAL). */
   balance: { amount_minor: Minor; date: ISODate } | null;
+  /** True when that balance is not older than the account's current balance date (so it may re-anchor). */
+  balance_applies?: boolean;
 }
 
 export interface ImportBatch {
@@ -332,6 +334,8 @@ export interface BudgetStatus {
   spent_minor: Minor;
   remaining_minor: Minor;
   status: 'ok' | 'near' | 'over';
+  /** 1 when unspent/overspent amounts carry into next month. */
+  rollover?: number;
 }
 
 // ---- 30-day forecast

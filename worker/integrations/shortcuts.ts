@@ -80,14 +80,8 @@ async function expense(ctx: Ctx): Promise<Response> {
   const categoryId = await finance.guessCategory(env, p.payee, -p.amountMinor);
   const tx = await finance.insertTransaction(env, settings, {
     date: todayIn(settings.timezone), amountMinor: -p.amountMinor, categoryId, payee: p.payee || null, note: 'Siri',
+    accountId: p.accountId,
   });
-  // TODO(money merge): pass accountId to insertTransaction instead of this follow-up UPDATE.
-  try {
-    await run(env, 'UPDATE transactions SET account_id = ? WHERE id = ?', p.accountId, tx.id);
-  } catch {
-    await run(env, 'DELETE FROM transactions WHERE id = ?', tx.id).catch(() => undefined);
-    return reply('I could not save that expense. Please try again.', false, undefined, 500);
-  }
 
   // The row is saved: nothing below may fail the reply (a retry would duplicate the expense).
   let catName = 'Other';
