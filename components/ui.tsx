@@ -126,7 +126,16 @@ export function Row({ icon, color, lead, title, sub, value, valueClass = '', hre
     </>
   );
   if (href) return <Link className="cell" href={href}>{inner}</Link>;
-  if (onClick) return <button type="button" className="cell" onClick={onClick}>{inner}</button>;
+  if (onClick) {
+    // A div with button semantics, so rows may contain their own buttons (a <button> can't nest one).
+    return (
+      <div role="button" tabIndex={0} className="cell tap"
+        onClick={(e) => { if (!(e.target as HTMLElement).closest('button, a, input, select, textarea')) onClick(); }}
+        onKeyDown={(e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) { e.preventDefault(); onClick(); } }}>
+        {inner}
+      </div>
+    );
+  }
   return <div className="cell">{inner}</div>;
 }
 
