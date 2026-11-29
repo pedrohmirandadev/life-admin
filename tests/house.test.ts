@@ -4,9 +4,10 @@ import assert from 'node:assert/strict';
 import { handle } from '../worker/index.ts';
 import { createD1, applyMigrations, createR2 } from '../scripts/shims.ts';
 import { computePlan, netMonthlyReturn, irRate } from '../worker/modules/goals.ts';
-import { refreshRatesIfStale, getRate, parseSgsValue } from '../worker/integrations/bcb.ts';
+import { refreshRatesIfStale, getRate, parseSgsValue, parseSgsDate } from '../worker/integrations/bcb.ts';
 import { simulateHouse, fgtsAtPurchase, fundAtMonth, monthlyRate, type SimInput } from '../worker/modules/house.ts';
 import type { Env } from '../worker/env.ts';
+import { addMonthsToKey } from '../worker/core/dates.ts';
 import type { Goal } from '../shared/types.ts';
 
 const ORIGIN = 'https://life.example.workers.dev';
@@ -85,6 +86,24 @@ test('parseSgsValue: comma and dot decimals become decimal fractions', () => {
   assert.equal(parseSgsValue(''), null);
   assert.equal(parseSgsValue('-1'), null);
   assert.equal(parseSgsValue(14.9), null);
+  assert.equal(parseSgsValue('0'), null);
+  assert.equal(parseSgsValue('0,00'), null);
+  assert.equal(parseSgsDate('27/11/2026'), '2026-11-27');
+  assert.equal(parseSgsDate('99/99/2026'), null);
+  assert.equal(parseSgsDate('31/02/2026'), null);
+});
+
+test('forced refresh: rate-limited by attempt time even when BCB is down', async () => {
+  const DB = createD1(); applyMigrations(DB);
+  const e: Env = { ...env, DB };
+  const calls: string[] = [];
+  const t0 = new Date('2026-11-27T12:00:00Z');
+  await refreshRatesIfStale(e, t0, fakeFetch(calls, true), true);
+  assert.equal(calls.length, 2);
+  await refreshRatesIfStale(e, new Date(t0.getTime() + 60_000), fakeFetch(calls, true), true);
+  assert.equal(calls.length, 2, 'second tap within 5 minutes makes no requests');
+  await refreshRatesIfStale(e, new Date(t0.getTime() + 6 * 60_000), fakeFetch(calls, true), true);
+  assert.equal(calls.length, 4);
 });
 
 function fakeFetch(calls: string[], fail = false): typeof fetch {
@@ -103,7 +122,11 @@ test('refreshRatesIfStale: stores both series, once a day, never throws', async 
   assert.deepEqual(await refreshRatesIfStale(env, now, fakeFetch(calls, true)), { updated: false });
   assert.equal(await getRate(env, 'cdi_annual'), null);
 
-  const r = await refreshRatesIfStale(env, now, fakeFetch(calls));
+  const later = new Date('2026-11-27T14:00:00Z'); // a failed attempt blocks retries for 1 hour
+  const blocked = calls.length;
+  assert.deepEqual(await refreshRatesIfStale(env, new Date('2026-11-27T12:30:00Z'), fakeFetch(calls)), { updated: false });
+  assert.equal(calls.length, blocked, 'no outbound request within 1 h of a failed attempt');
+  const r = await refreshRatesIfStale(env, later, fakeFetch(calls));
   assert.equal(r.updated, true);
   const cdi = await getRate(env, 'cdi_annual');
   assert.equal(cdi?.value, '0.149');
@@ -115,7 +138,7 @@ test('refreshRatesIfStale: stores both series, once a day, never throws', async 
   const before = calls.length;
   assert.deepEqual(await refreshRatesIfStale(env, new Date('2026-11-27T20:00:00Z'), fakeFetch(calls)), { updated: false });
   assert.equal(calls.length, before);
-  assert.equal((await refreshRatesIfStale(env, new Date('2026-11-28T13:00:00Z'), fakeFetch(calls))).updated, true);
+  assert.equal((await refreshRatesIfStale(env, new Date('2026-11-28T15:00:00Z'), fakeFetch(calls))).updated, true);
 });
 
 test('refreshRatesIfStale: bad payloads are ignored', async () => {
@@ -337,4 +360,138 @@ test('house nudges: fgts_update after 35 days; goal_behind; ids are stable', asy
   assert.ok(f!.actions.every((x) => x.path === '/api/house' && x.method === 'PUT'));
   await env.DB.prepare("UPDATE house_plan SET fgts_balance_date = ?").bind(new Date().toISOString().slice(0, 10)).run();
   assert.equal((await nudgeProvider.listNudges(env, settings)).some((n) => n.kind === 'fgts_update'), false);
+});
+
+// ---------------------------------------------------------------- review fixes
+const cdiGoal: Goal = { ...baseGoal, start_minor: 5_500_000, start_month: '2026-12', target_month: '2029-12', return_mode: 'cdi', cdi_percent: '1', tax_mode: 'taxed' };
+
+test('cdi mode: the IR bracket follows the goal length, so the rate is constant over its life', () => {
+  const a = computePlan(cdiGoal, [], '2026-12', 0.149).monthly_return_used;
+  const b = computePlan(cdiGoal, [], '2028-10', 0.149).monthly_return_used;
+  const c = computePlan(cdiGoal, [], '2029-11', 0.149).monthly_return_used;
+  assert.equal(a, b);
+  assert.equal(b, c);
+  // 37 months -> 18.5 average -> 17.5%
+  assert.ok(Math.abs(Number(a) - netMonthlyReturn(0.149, 1, 'taxed', 37)) < 1e-7);
+});
+
+function follow(goal: Goal, cdis: number[], skip: number | null): { statuses: string[] } {
+  const contribs: { month: string; amount_minor: number }[] = [];
+  const statuses: string[] = [];
+  const n = 37;
+  for (let k = 0; k < n; k++) {
+    const month = addMonthsToKey(goal.start_month, k);
+    const cdi = cdis[k % cdis.length]!;
+    const dep = k === skip ? 0 : computePlan(goal, contribs, month, cdi).needed_per_month_from_now_minor;
+    contribs.push({ month, amount_minor: dep });
+    statuses.push(computePlan(goal, contribs, month, cdi).status);
+  }
+  return { statuses };
+}
+
+test('status: depositing exactly what is asked never flips to behind (bracket edges, CDI moves of 0.5 pp)', () => {
+  for (const g of [cdiGoal, { ...cdiGoal, return_mode: 'fixed' as const }, { ...cdiGoal, target_month: '2028-06' }]) {
+    for (const after of [0.149, 0.154, 0.144]) {
+      const { statuses } = follow(g, [...Array(12).fill(0.149), ...Array(25).fill(after)], null);
+      assert.ok(!statuses.includes('behind'), `${after}: ${statuses.join(',')}`);
+    }
+  }
+});
+
+test('status: a skipped month still shows behind', () => {
+  const { statuses } = follow(cdiGoal, [0.149], 3);
+  assert.equal(statuses[3], 'behind');
+  const fixed = follow({ ...cdiGoal, return_mode: 'fixed' }, [0.149], 3);
+  assert.equal(fixed.statuses[3], 'behind');
+});
+
+// max price: binary-searched on whole centavos
+test('max_price is the exact boundary: passes at max, fails at max + 1 centavo', () => {
+  const cases: Partial<SimInput>[] = [
+    {},
+    { loanRateYear: 0 },
+    { loanRateYear: 0, amortization: 'price', incomeMinor: 200_000 },
+    { loanRateYear: 0.115, years: 30, incomeMinor: 1_200_000, fundMinor: 9_000_000, fgtsMinor: 3_000_000 },
+    { amortization: 'price', loanRateYear: 0.115, years: 30, incomeMinor: 1_200_000 },
+    { closingRate: 0, minDownShare: 0.1, loanRateYear: 0.01 },
+    { useFgts: false, incomeMinor: 5_000_000 },
+  ];
+  for (const c of cases) {
+    const inp: SimInput = { ...baseSim, ...c };
+    const max = simulateHouse(inp).max_price_minor!;
+    assert.ok(max > 0, JSON.stringify(c));
+    assert.equal(simulateHouse({ ...inp, priceMinor: max }).ok, true, `max passes ${JSON.stringify(c)}`);
+    assert.equal(simulateHouse({ ...inp, priceMinor: max + 1 }).ok, false, `max+1 fails ${JSON.stringify(c)}`);
+  }
+});
+
+test('problem messages do not round a breach away (30.0002% is not "31%")', () => {
+  // choose income so the SAC first installment is just above 30%
+  const base = simulateHouse({ ...baseSim, incomeMinor: null });
+  const income = Math.floor(base.sac.first_installment_minor / 0.300002);
+  const s = simulateHouse({ ...baseSim, incomeMinor: income });
+  const msg = s.problems.find((p) => p.startsWith('First installment'))!;
+  assert.match(msg, /^First installment is 30\.\d% of income; banks allow up to 30%$/, msg);
+});
+
+// ---------------------------------------------------------------- house API: fixes
+test('house API: scenarios and "what you can buy" are computed at the max price; fgts_confirm re-stamps the date', async () => {
+  const DB = createD1(); applyMigrations(DB);
+  const saved = env; env = { ...env, DB };
+  try {
+    const g = (await call('POST', '/api/goals', { name: 'House fund', target_minor: 10_000_000, start_minor: 5_500_000, start_month: '2026-12', target_month: '2027-12', monthly_return: '0.0075' })).data.goal;
+    const r = (await call('PUT', '/api/house', { price_minor: 20_000_000, purchase_month: '2027-12', gross_income_minor: 1_500_000, fgts_balance_minor: 1_000_000, goal_id: g.id })).data;
+    const first = r.scenarios[0];
+    assert.ok(first.max_price_minor > 20_000_000);
+    const atMax = (await call('POST', '/api/house/simulate', { price_minor: first.max_price_minor, purchase_month: first.purchase_month })).data.simulation;
+    assert.equal(first.down_payment_minor, atMax.down_payment_minor);
+    assert.equal(first.first_installment_minor, atMax.sac.first_installment_minor);
+    // no price, no income: all-cash price net of closing costs
+    const none = (await call('PUT', '/api/house', { price_minor: null, gross_income_minor: null })).data;
+    const sc = none.scenarios[0];
+    const funds = atMax.fund_at_purchase_minor + atMax.fgts_at_purchase_minor;
+    assert.ok(sc.down_payment_minor <= Math.floor(funds / 1.05) + 1 && sc.down_payment_minor >= Math.floor(funds / 1.05) - 1, `${sc.down_payment_minor} vs ${funds / 1.05}`);
+
+    await DB.prepare("UPDATE house_plan SET fgts_balance_date = '2020-01-01'").run();
+    const conf = (await call('PUT', '/api/house', { fgts_confirm: true })).data.plan;
+    assert.equal(conf.fgts_balance_minor, 1_000_000);
+    assert.notEqual(conf.fgts_balance_date, '2020-01-01');
+  } finally { env = saved; }
+});
+
+test('goal_behind: only for the house goal, stable id, not for a user following the plan', async () => {
+  const DB = createD1(); applyMigrations(DB);
+  const saved = env; env = { ...env, DB };
+  try {
+    const { nudgeProvider } = await import('../worker/modules/house.ts');
+    const settings = { currency: 'BRL', locale: 'pt-BR', timezone: 'America/Sao_Paulo', privacyMode: false };
+    const month = new Intl.DateTimeFormat('en-CA', { timeZone: settings.timezone, year: 'numeric', month: '2-digit' }).format(new Date()).slice(0, 7);
+    const mk = async (name: string, deposit: 'needed' | 0): Promise<string> => {
+      const g = (await call('POST', '/api/goals', { name, target_minor: 10_000_000, start_minor: 0, start_month: month, target_month: addMonthsToKey(month, 11), monthly_return: '0.01' })).data.goal;
+      const amount = deposit === 0 ? 0 : g.plan.plan_deposit_minor;
+      await call('PUT', `/api/goals/${g.id}/contributions/${month}`, { amount_minor: amount });
+      return g.id as string;
+    };
+    const good = await mk('On plan', 'needed');
+    const bad = await mk('Skipped', 0);
+    // house goal defaults to the first active goal: following the plan, so no nudge
+    assert.equal((await nudgeProvider.listNudges(env, settings)).some((n) => n.kind === 'goal_behind'), false);
+    await call('PUT', '/api/house', { goal_id: bad });
+    const a = (await nudgeProvider.listNudges(env, settings)).filter((n) => n.kind === 'goal_behind');
+    assert.equal(a.length, 1);
+    assert.ok(a[0]!.id.includes(bad));
+    assert.equal(a[0]!.id, (await nudgeProvider.listNudges(env, settings)).find((n) => n.kind === 'goal_behind')!.id);
+    await call('PUT', '/api/house', { goal_id: good });
+    assert.equal((await nudgeProvider.listNudges(env, settings)).some((n) => n.kind === 'goal_behind'), false);
+    const n = (await nudgeProvider.listNudges(env, settings));
+    void n;
+  } finally { env = saved; }
+});
+
+test('fgts_update action only re-stamps the date (no stale balance sent)', async () => {
+  const { nudgeProvider } = await import('../worker/modules/house.ts');
+  const settings = { currency: 'BRL', locale: 'pt-BR', timezone: 'America/Sao_Paulo', privacyMode: false };
+  await env.DB.prepare("UPDATE house_plan SET fgts_balance_date = '2020-01-01' WHERE id = 'main'").run();
+  const f = (await nudgeProvider.listNudges(env, settings)).find((n) => n.kind === 'fgts_update')!;
+  assert.deepEqual(f.actions[0]!.body, { fgts_confirm: true });
 });

@@ -68,6 +68,12 @@ export function simulateHouse(inp: SimInput): HouseSimulation {
   return { ...simulateCore(inp), max_price_minor: inp.incomeMinor && inp.incomeMinor > 0 ? maxPrice(inp) : null };
 }
 
+/** 38 -> "38", 30.1 -> "30.1": never rounds a breach away. */
+function pct(n: number): string {
+  const r = Math.round(n * 10) / 10;
+  return Number.isInteger(r) ? String(r) : r.toFixed(1);
+}
+
 function simulateCore(inp: SimInput): HouseSimulation {
   const price = Math.max(0, Math.round(inp.priceMinor));
   const n = inp.years * 12;
@@ -86,10 +92,10 @@ function simulateCore(inp: SimInput): HouseSimulation {
   if (price > 0) {
     if (available < 0) problems.push('Your fund does not cover the closing costs (taxes and registry) of this price');
     if (downShare + 1e-9 < inp.minDownShare) {
-      problems.push(`Down payment is ${Math.floor(downShare * 100 + 1e-9)}%; banks usually ask for at least ${Math.round(inp.minDownShare * 100)}%`);
+      problems.push(`Down payment is ${pct(Math.floor(downShare * 1000 + 1e-6) / 10)}%; banks usually ask for at least ${pct(inp.minDownShare * 100)}%`);
     }
     if (incomeShare !== null && incomeShare > inp.maxIncomeShare + 1e-9) {
-      problems.push(`First installment is ${Math.ceil(incomeShare * 100 - 1e-9)}% of income; banks allow up to ${Math.round(inp.maxIncomeShare * 100)}%`);
+      problems.push(`First installment is ${pct(Math.ceil(incomeShare * 1000 - 1e-6) / 10)}% of income; banks allow up to ${pct(inp.maxIncomeShare * 100)}%`);
     }
   }
 
@@ -111,19 +117,27 @@ function simulateCore(inp: SimInput): HouseSimulation {
   };
 }
 
-/** Highest price that passes both the down-payment and the income rule (closed form, then verified at the cent). */
+/**
+ * Highest price (whole centavos) that passes both the down-payment and the income rule: a closed-form estimate
+ * first, then a binary search on simulateCore(...).ok so the answer is exact at the cent (max passes, max + 1 fails).
+ */
 function maxPrice(inp: SimInput): number {
   const funds = Math.max(0, inp.fundMinor + (inp.useFgts ? inp.fgtsMinor : 0));
   const i = monthlyRate(inp.loanRateYear), n = inp.years * 12;
   const byDown = inp.minDownShare + inp.closingRate > 0 ? funds / (inp.minDownShare + inp.closingRate) : Infinity;
   const maxLoan = (inp.maxIncomeShare * (inp.incomeMinor ?? 0)) / firstFactor(inp.amortization, i, n);
   const byIncome = (funds + maxLoan) / (1 + inp.closingRate);
-  let p = Math.floor(Math.min(byDown, byIncome));
-  if (!Number.isFinite(p) || p < 0) return 0;
-  for (let k = 0; k < 100 && p > 0; k++, p--) {
-    if (simulateCore({ ...inp, priceMinor: p }).ok) break;
+  const estimate = Math.floor(Math.min(byDown, byIncome));
+  const ok = (p: number): boolean => simulateCore({ ...inp, priceMinor: p }).ok;
+  let lo = 0;
+  let hi = Number.isFinite(estimate) && estimate > 0 ? estimate + 100 : 100;
+  for (let k = 0; k < 40 && ok(hi); k++) { lo = hi; hi *= 2; }
+  if (ok(hi)) return hi; // unbounded in practice
+  while (hi - lo > 1) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (ok(mid)) lo = mid; else hi = mid;
   }
-  return Math.max(0, p);
+  return lo;
 }
 
 /** FGTS grown at 3% a year (monthly (1.03)^(1/12) - 1) with the employer deposit added each month. Estimate. */
@@ -189,7 +203,7 @@ function parsePlan(b: Body, base: HousePlan, today: string): HousePlan {
   if (has('fgts_balance_date')) {
     p.fgts_balance_date = str(b, 'fgts_balance_date', { required: false, max: 10 });
     if (p.fgts_balance_date !== null && !isValidDate(p.fgts_balance_date)) throw badRequest('fgts_balance_date must be YYYY-MM-DD');
-  } else if (has('fgts_balance_minor')) {
+  } else if (has('fgts_balance_minor') || b.fgts_confirm === true) {
     p.fgts_balance_date = today; // a new balance is "as of today" unless the app says otherwise
   }
   if (has('fgts_monthly_minor')) p.fgts_monthly_minor = int(b, 'fgts_monthly_minor', { min: 0, max: 100_000_000 });
@@ -244,11 +258,14 @@ function scenariosFor(plan: HousePlan, goal: GoalWithPlan | null, today: string)
   return SCENARIO_OFFSETS.map((offset) => {
     const month = addMonthsToKey(plan.purchase_month!, offset);
     const probe = simulateHouse(inputsFor(plan, goal, month, plan.price_minor ?? 0, today));
-    const ref = plan.price_minor ?? probe.max_price_minor;
+    // With income known, every column describes the highest affordable price; otherwise the saved price.
+    const ref = probe.max_price_minor !== null ? probe.max_price_minor : plan.price_minor;
     if (ref === null || ref <= 0) {
-      return { purchase_month: month, down_payment_minor: Math.max(0, probe.fund_at_purchase_minor + (plan.use_fgts ? probe.fgts_at_purchase_minor : 0)), max_price_minor: probe.max_price_minor, first_installment_minor: null };
+      // No price and no income: an all-cash purchase, i.e. price P with P + closing costs = fund + FGTS.
+      const funds = Math.max(0, probe.fund_at_purchase_minor + (plan.use_fgts ? probe.fgts_at_purchase_minor : 0));
+      return { purchase_month: month, down_payment_minor: Math.floor(funds / (1 + Number(plan.closing_costs_rate))), max_price_minor: probe.max_price_minor, first_installment_minor: null };
     }
-    const at = plan.price_minor === null ? simulateHouse(inputsFor(plan, goal, month, ref, today)) : probe;
+    const at = ref === (plan.price_minor ?? 0) ? probe : simulateHouse(inputsFor(plan, goal, month, ref, today));
     const chosen = plan.amortization === 'sac' ? at.sac : at.price;
     return { purchase_month: month, down_payment_minor: at.down_payment_minor, max_price_minor: probe.max_price_minor, first_installment_minor: chosen.first_installment_minor };
   });
@@ -318,7 +335,7 @@ export const nudgeProvider: NudgeProvider = {
         title: 'Update your FGTS balance',
         body: `Your last FGTS balance is from ${plan.fgts_balance_date}. Check the FGTS app and update it in House for a sharper estimate.`,
         push: false,
-        actions: [{ label: 'Balance is the same', method: 'PUT', path: '/api/house', body: { fgts_balance_minor: plan.fgts_balance_minor }, dismisses: true, style: 'secondary' }],
+        actions: [{ label: 'Balance is the same', method: 'PUT', path: '/api/house', body: { fgts_confirm: true }, dismisses: true, style: 'secondary' }],
       });
     }
 

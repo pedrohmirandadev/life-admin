@@ -9,10 +9,10 @@ import { useApp } from '../../components/app-context';
 import { str } from '../../components/FormDialog';
 import { useGoalForm } from '../../components/goal-form';
 import {
-  Chip, Columns, Empty, ErrorCard, GoalCard, Group, Loading, PageHeader, Row, Section, Segmented, useLoad, useMoney,
+  Chip, Columns, Empty, ErrorCard, GoalCard, Group, Loading, PageHeader, Row, Section, Segmented, optional, useLoad, useMoney,
 } from '../../components/ui';
 
-interface HouseData { plan: HousePlan; simulation: HouseSimulation | null; scenarios: HouseScenario[]; cdi: RateInfo | null; goal: GoalWithPlan | null }
+interface HouseData { plan: HousePlan; simulation: HouseSimulation | null; scenarios: HouseScenario[]; cdi: RateInfo | null; goal: GoalWithPlan | null; goals: GoalWithPlan[]; maxSim: HouseSimulation | null }
 
 /** "11,5" or "11.5" -> 0.115 as a decimal string without float noise. */
 function pctToDecimal(input: string): string | null {
@@ -72,8 +72,8 @@ function Simulator({ data, onSaved }: { data: HouseData; onSaved: () => void }) 
   const key = JSON.stringify(body);
 
   useEffect(() => {
+    const mine = ++seq.current; // also cancels any in-flight request when the input is no longer valid
     if (!body) return;
-    const mine = ++seq.current;
     const t = setTimeout(() => {
       post<{ simulation: HouseSimulation | null }>('/api/house/simulate', body)
         .then((r) => { if (mine === seq.current) { setSim(r.simulation); setErr(null); } })
@@ -216,14 +216,22 @@ export default function HousePage() {
       get<{ goals: GoalWithPlan[] }>('/api/goals'),
     ]);
     const goal = (house.plan.goal_id ? goals.goals.find((g) => g.id === house.plan.goal_id) : null) ?? goals.goals.find((g) => g.status === 'active') ?? null;
-    return { ...house, goal };
+    // "What you can buy" shows the numbers at the highest affordable price, not at the saved price.
+    const top = house.scenarios[0];
+    const maxSim = top?.max_price_minor
+      ? (await optional(post<{ simulation: HouseSimulation | null }>('/api/house/simulate', { price_minor: top.max_price_minor, purchase_month: top.purchase_month })))?.simulation ?? null
+      : null;
+    return { ...house, goal, goals: goals.goals.filter((g) => g.status === 'active'), maxSim };
   });
-  const goalForm = useGoalForm(reload);
+  const goalForm = useGoalForm((created) => {
+    // A goal made from this page becomes the house goal.
+    if (created) put('/api/house', { goal_id: created.id }).then(reload, reload); else reload();
+  });
 
   const header = <PageHeader title="House" subtitle="Estimates, not offers" />;
   if (error) return <>{header}<ErrorCard error={error} retry={reload} /></>;
   if (!data) return <>{header}<Loading /></>;
-  const { plan, goal, scenarios, cdi } = data;
+  const { plan, goal, goals, scenarios, cdi, maxSim } = data;
   const first = scenarios[0];
 
   return (
@@ -235,6 +243,12 @@ export default function HousePage() {
             <>
               <GoalCard goal={goal} compact onChanged={reload}
                 extraStat={plan.fgts_balance_minor > 0 ? { label: 'FGTS', value: m.short(plan.fgts_balance_minor) } : undefined} />
+              {goals.length > 1 && (
+                <label className="field"><span>House goal</span>
+                  <select value={goal.id} onChange={(e) => { put('/api/house', { goal_id: e.target.value }).then(reload, reload); }}>
+                    {goals.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
+                  </select></label>
+              )}
               <CdiLine goal={goal} cdi={cdi} onRefreshed={reload} />
             </>
           ) : (
@@ -250,13 +264,18 @@ export default function HousePage() {
         <div>
           <Section title="What you can buy" />
           <div className="card">
-            {first?.max_price_minor != null ? (
+            {first?.max_price_minor != null && maxSim ? (
               <>
                 <div className="hero-label">Highest price in {fmtMonth(first.purchase_month)}</div>
                 <div className="hero-amount">{m.short(first.max_price_minor)}</div>
-                <p className="muted small">
-                  Down payment of about {m.short(first.down_payment_minor)} (fund{plan.use_fgts ? ' + FGTS' : ''} − closing costs), within the bank rules for down payment and income.
-                </p>
+                <Group>
+                  <Row title="Fund" value={m.short(maxSim.fund_at_purchase_minor)} />
+                  {!!plan.use_fgts && <Row title="FGTS" value={`+ ${m.short(maxSim.fgts_at_purchase_minor)}`} />}
+                  <Row title="Closing costs" value={`− ${m.short(maxSim.closing_costs_minor)}`} />
+                  <Row title="Down payment" value={m.short(maxSim.down_payment_minor)} />
+                  <Row title={`First installment (${plan.amortization === 'sac' ? 'SAC' : 'Price'})`} value={m.short(first.first_installment_minor)} />
+                </Group>
+                <p className="muted small">Within the bank rules for down payment and income. Estimates only.</p>
               </>
             ) : (
               <p className="muted small">Add your gross monthly income and a purchase month in the simulator to see the highest price you can buy.</p>

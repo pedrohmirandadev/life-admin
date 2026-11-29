@@ -33,8 +33,9 @@ export function effectiveReturn(goal: Goal, currentMonth: string, cdiAnnual: num
     if (cdiAnnual === null || cdiAnnual === undefined || !Number.isFinite(cdiAnnual)) {
       return { rate: parseRate(goal.monthly_return), used: goal.monthly_return, source: 'cdi_unavailable' };
     }
-    const from = currentMonth > goal.start_month ? currentMonth : goal.start_month;
-    const left = Math.max(1, monthsBetweenInclusive(from, goal.target_month));
+    // IR bracket from the goal's full length: constant for the life of the goal, so a user who keeps
+    // depositing what is asked never flips to "behind" just because a bracket boundary was crossed.
+    const left = Math.max(1, monthsBetweenInclusive(goal.start_month, goal.target_month));
     const used = Math.min(0.2, Math.max(0, netMonthlyReturn(cdiAnnual, Number(goal.cdi_percent) || 1, goal.tax_mode ?? 'taxed', left))).toFixed(8);
     return { rate: Number(used), used, source: 'cdi' };
   }
@@ -51,6 +52,9 @@ export function computePlan(goal: Goal, contributions: Contribution[], currentMo
   });
 
   let planBal = goal.start_minor, actualBal = goal.start_minor, remaining = 0;
+  // Status uses a balance where a deposit within 10% of the plan counts as on plan, so a user who deposits what
+  // was asked is not flagged when the CDI rate (and so the plan deposit) moves a little.
+  let statusBal = goal.start_minor, statusGap: number | null = null;
   let lastLogged: { actual: number; plan: number } | null = null;
   const rows: GoalPlanRow[] = [];
   for (let i = 0; i < n; i++) {
@@ -61,6 +65,8 @@ export function computePlan(goal: Goal, contributions: Contribution[], currentMo
     if (dep !== null) {
       actualBal = (actualBal + dep) * (1 + r);
       actual = Math.round(actualBal);
+      statusBal = (statusBal + (dep >= 0.9 * planDeposit ? Math.max(dep, planDeposit) : dep)) * (1 + r);
+      statusGap = Math.round(statusBal) - Math.round(planBal);
       lastLogged = { actual, plan: Math.round(planBal) };
     } else {
       remaining++;
@@ -77,7 +83,7 @@ export function computePlan(goal: Goal, contributions: Contribution[], currentMo
   });
   let status: GoalPlan['status'] = 'not_started';
   if (balanceNow >= goal.target_minor) status = 'reached';
-  else if (lastLogged) status = lastLogged.actual >= lastLogged.plan ? 'on_track' : 'behind';
+  else if (lastLogged) status = (statusGap ?? 0) < -0.1 * planDeposit ? 'behind' : 'on_track'; // under 10% of a month's deposit is noise
   const thisMonthRow = rows.find((x) => x.month === currentMonth);
   return {
     months: n,

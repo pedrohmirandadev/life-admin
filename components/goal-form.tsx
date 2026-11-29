@@ -9,7 +9,7 @@ import { str } from './FormDialog';
 import { useMoney } from './ui';
 
 /** Returns a function that opens the create/edit goal form. New goals start as the house fund. */
-export function useGoalForm(onSaved: () => void): (goal?: Goal) => void {
+export function useGoalForm(onSaved: (created?: Goal) => void): (goal?: Goal) => void {
   const { openForm, toast, today } = useApp();
   const m = useMoney();
   return (goal?: Goal) => {
@@ -51,9 +51,10 @@ export function useGoalForm(onSaved: () => void): (goal?: Goal) => void {
           monthly_return: (pct / 100).toFixed(6).replace(/0+$/, '').replace(/\.$/, '.0'),
           deposit_day: Number(str(v.deposit_day)) || 5, where_kept: str(v.where_kept) || null,
         };
-        if (goal) await put(`/api/goals/${goal.id}`, body); else await post('/api/goals', body);
+        const created = goal ? null : (await post<{ goal: Goal }>('/api/goals', body)).goal;
+        if (goal) await put(`/api/goals/${goal.id}`, body);
         toast(goal ? 'Goal updated' : 'Goal created');
-        onSaved();
+        onSaved(created ?? undefined);
       },
     });
   };
