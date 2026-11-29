@@ -344,7 +344,7 @@ test('if sending throws, the notification stays pending and the next run deliver
   await addDevice(newDevice());
   const realDb = env.DB;
   env = { ...env, DB: { prepare: (sql: string) => {
-    if (sql.startsWith('UPDATE push_subscriptions')) throw new Error('db down');
+    if (sql.startsWith('SELECT id, endpoint')) throw new Error('db down');
     return realDb.prepare(sql);
   } } };
   const deps = { providers: [provider(bill('2026-12-10', [-540]))], nudgeProviders: [], fetchImpl };
@@ -382,4 +382,67 @@ test('subscribe: bad base64 and a point that is not on the curve answer 400', as
   assert.equal(await bad({ p256dh: 'A', auth: dev.authB64 }), 400);
   assert.equal(await bad({ p256dh: b64uEncode(new Uint8Array(65).fill(4)), auth: dev.authB64 }), 400);
   assert.equal(await bad({ p256dh: dev.p256dh, auth: b64uEncode(randomBytes(17)) }), 400);
+});
+
+test('retry re-checks state: dismissed nudge is not sent, alert payload is re-stripped when privacy turns on', async () => {
+  const dev = newDevice();
+  await addDevice(dev);
+  let dismissed = false;
+  const n: Nudge = { id: 'x1', module: 'finance', kind: 'other' as Nudge['kind'], severity: 'warn', title: 'Over budget R$ 10,00', body: null, push: true, actions: [] };
+  const deps = {
+    providers: [provider(bill('2026-12-10', [-540], 'Rent R$ 2.500,00'))],
+    nudgeProviders: [{ module: 'f', listNudges: async () => (dismissed ? [] : [n]) }], fetchImpl,
+  };
+  respond = () => 500;
+  await dispatchNotifications(env, settings, deps, new Date('2026-12-10T12:05:00Z'));
+  respond = () => 201;
+  dismissed = true;
+  const r = await dispatchNotifications(env, { ...settings, privacyMode: true }, deps, new Date('2026-12-10T13:05:00Z'));
+  assert.equal(r.sent, 1);
+  const p = JSON.parse(receive(sentTo[sentTo.length - 1]!.body, dev.ecdh, dev.auth));
+  assert.equal(p.title, 'Rent');
+  const st = await env.DB.prepare("SELECT status FROM push_log WHERE key LIKE 'nudge:%'").bind().first<{ status: string }>();
+  assert.equal(st?.status, 'expired');
+});
+
+test('overlapping runs send once', async () => {
+  await addDevice(newDevice());
+  const deps = { providers: [provider(bill('2026-12-10', [-540]))], nudgeProviders: [], fetchImpl };
+  const now = new Date('2026-12-10T12:05:00Z');
+  await Promise.all([dispatchNotifications(env, settings, deps, now), dispatchNotifications(env, settings, deps, now)]);
+  assert.equal(sentTo.length, 1);
+});
+
+test('a stale sending claim is handed back after 15 minutes', async () => {
+  await addDevice(newDevice());
+  const deps = { providers: [provider(bill('2026-12-10', [-540]))], nudgeProviders: [], fetchImpl };
+  respond = () => 500;
+  await dispatchNotifications(env, settings, deps, new Date('2026-12-10T12:05:00Z'));
+  await env.DB.prepare("UPDATE push_log SET status = 'sending', last_error_at = '2026-12-10T12:05:00.000Z'").bind().run();
+  respond = () => 201;
+  assert.equal((await dispatchNotifications(env, settings, deps, new Date('2026-12-10T12:10:00Z'))).sent, 0);
+  assert.equal((await dispatchNotifications(env, settings, deps, new Date('2026-12-10T12:30:00Z'))).sent, 1);
+});
+
+test('the 40-request cap never splits a notification across devices', async () => {
+  const devs = [newDevice(), newDevice(), newDevice()];
+  for (let i = 0; i < 3; i++) await addDevice(devs[i]!, `https://push.example.net/d${i}`);
+  const items = Array.from({ length: 14 }, (_, i) => makeItem({
+    module: 'reminders', entityId: `r${i}`, kind: 'custom', title: `Item ${i}`, date: '2026-12-10', tz: 'America/Sao_Paulo', alertsMinutesBefore: [-540],
+  }));
+  const deps = { providers: [provider(...items)], nudgeProviders: [], fetchImpl };
+  await dispatchNotifications(env, settings, deps, new Date('2026-12-10T12:05:00Z'));
+  await dispatchNotifications(env, settings, deps, new Date('2026-12-10T13:05:00Z'));
+  for (let i = 0; i < 3; i++) {
+    const titles = sentTo.filter((s) => s.url.endsWith(`/d${i}`)).map((s) => JSON.parse(receive(s.body, devs[i]!.ecdh, devs[i]!.auth)).title);
+    assert.equal(new Set(titles).size, 14, `device ${i}`);
+    assert.equal(titles.length, 14);
+  }
+});
+
+test('stripMoney keeps words that merely start with a currency code', () => {
+  assert.equal(stripMoney('10 COPIES ready'), '10 COPIES ready');
+  assert.equal(stripMoney('2 ARSENAL tickets'), '2 ARSENAL tickets');
+  assert.equal(stripMoney('Pay 50 reais now'), 'Pay now');
+  assert.equal(stripMoney('Pay 50 Reais now'), 'Pay now');
 });

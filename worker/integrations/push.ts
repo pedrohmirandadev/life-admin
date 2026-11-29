@@ -165,13 +165,16 @@ export async function sendToAll(env: Env, sender: Sender, payload: PushPayload):
     attempted++;
     try {
       await sender.deliver(sub, payload);
-      sent++;
-      await run(env, 'UPDATE push_subscriptions SET last_ok_at = ?, failures = 0 WHERE id = ?', nowIso(), sub.id);
     } catch (e) {
       failed++;
-      if (e instanceof GoneError) await run(env, 'DELETE FROM push_subscriptions WHERE id = ?', sub.id);
-      else await run(env, 'UPDATE push_subscriptions SET failures = failures + 1 WHERE id = ?', sub.id);
+      try {
+        if (e instanceof GoneError) await run(env, 'DELETE FROM push_subscriptions WHERE id = ?', sub.id);
+        else await run(env, 'UPDATE push_subscriptions SET failures = failures + 1 WHERE id = ?', sub.id);
+      } catch { /* bookkeeping only */ }
+      continue;
     }
+    sent++; // a 2xx always counts, even if the bookkeeping below fails
+    try { await run(env, 'UPDATE push_subscriptions SET last_ok_at = ?, failures = 0 WHERE id = ?', nowIso(), sub.id); } catch { /* bookkeeping only */ }
   }
   return { sent, failed, devices: subs.length, attempted };
 }
@@ -236,11 +239,12 @@ export function register(router: Router): void {
 
 // ---------------------------------------------------------------- dispatch
 const ISO_CODES = 'BRL|USD|EUR|GBP|CHF|JPY|CAD|AUD|NZD|MXN|ARS|CLP|COP|PEN|UYU|CNY|INR|SEK|NOK|DKK|PLN|CZK|ZAR|KRW|RUB|TRY';
-const SYMBOL = `(?:[A-Z]{0,3}\\p{Sc}|(?:${ISO_CODES}))`;
+const SYMBOL = `(?:[A-Z]{0,3}\\p{Sc}|(?:${ISO_CODES})(?!\\p{L}))`;
+const REAIS = '(?:[Rr][Ee][Aa](?:[Ii][Ss]|[Ll]))(?!\\p{L})';
 const NUMBER = '\\d+(?:[.,\\u00a0\\u202f\\u2009\\u2019\\u0027]\\d+)*';
 const SIGN = '[-\\u2212\\u2013]?';
 const MONEY_RE = new RegExp(
-  `${SIGN}\\s*${SYMBOL}\\s*${SIGN}\\s*${NUMBER}|${SIGN}\\s*${NUMBER}\\s*${SYMBOL}`, 'gu');
+  `${SIGN}\\s*${SYMBOL}\\s*${SIGN}\\s*${NUMBER}|${SIGN}\\s*${NUMBER}\\s*(?:${SYMBOL}|${REAIS})`, 'gu');
 
 /** Strips money ("R$ 1.234,56", "59,90 R$", "-1234,50 €", "CHF 1.234,50", "JP¥ 1.235", "BRL 10,00") from lock-screen text. */
 export function stripMoney(text: string): string {
@@ -298,6 +302,17 @@ export async function dispatchNotifications(env: Env, settings: Settings, deps: 
       key, nowIso(), JSON.stringify(payload), dueAt.toISOString());
   };
 
+  // A run that died while sending leaves 'sending' rows behind; hand them back after 15 minutes.
+  await run(env, "UPDATE push_log SET status = 'pending' WHERE status = 'sending' AND last_error_at < ?",
+    new Date(nowMs - 15 * 60000).toISOString());
+  // Old alert rows are only history; nudge rows are kept so a nudge is never re-sent.
+  await run(env, "DELETE FROM push_log WHERE key LIKE 'alert:%' AND status IN ('sent', 'expired') AND sent_at < ?",
+    new Date(nowMs - 30 * 86400000).toISOString());
+
+  // Every notification that is still worth sending right now, by log key (privacy applied with today's setting).
+  const valid = new Map<string, PushPayload>();
+  const priv = (t: string): string => (settings.privacyMode ? stripMoney(t) : t);
+
   const series = await collectItems(deps.providers, env, settings);
   const offsets = series.flatMap((i) => i.alertsMinutesBefore);
   if (offsets.length) {
@@ -310,13 +325,10 @@ export async function dispatchNotifications(env: Env, settings: Settings, deps: 
       const start = localInstant(item.date, item.allDay ? null : item.time, tz);
       for (const offset of item.alertsMinutesBefore) {
         const at = start - offset * 60000;
-        if (at <= winStart || at > nowMs) continue;
-        const title = settings.privacyMode ? stripMoney(item.title) : item.title;
-        await enqueue(`alert:${item.id}:${offset}`, {
-          title: clip(title || 'Reminder', 120),
-          body: whenText(item, today),
-          url: itemUrl(item),
-        }, new Date(at));
+        if (at <= nowMs - 24 * 3600000 || at > nowMs) continue;
+        const key = `alert:${item.id}:${offset}`;
+        valid.set(key, { title: clip(priv(item.title) || 'Reminder', 120), body: whenText(item, today), url: itemUrl(item) });
+        if (at > winStart) await enqueue(key, valid.get(key)!, new Date(at));
       }
     }
   }
@@ -324,28 +336,34 @@ export async function dispatchNotifications(env: Env, settings: Settings, deps: 
   const nudges = await collectNudges(deps.nudgeProviders, env, settings, now);
   for (const n of nudges) {
     if (!n.push) continue;
-    const title = settings.privacyMode ? stripMoney(n.title) : n.title;
-    const body = n.body ? (settings.privacyMode ? stripMoney(n.body) : n.body) : '';
-    await enqueue(`nudge:${n.id}`, { title: clip(title, 120), body: clip(body, 200), url: '/' }, now);
+    const key = `nudge:${n.id}`;
+    valid.set(key, { title: clip(priv(n.title), 120), body: clip(n.body ? priv(n.body) : '', 200), url: '/' });
+    await enqueue(key, valid.get(key)!, now);
   }
 
   // Send everything pending: what just came due plus earlier failures (retried hourly for 24 h).
-  const pending = await all<{ key: string; payload: string | null; due_at: string | null }>(env,
-    "SELECT key, payload, due_at FROM push_log WHERE status = 'pending' ORDER BY due_at");
+  const pending = await all<{ key: string; due_at: string | null }>(env,
+    "SELECT key, due_at FROM push_log WHERE status = 'pending' ORDER BY due_at");
   for (const row of pending) {
-    if (row.due_at && nowMs - Date.parse(row.due_at) > 24 * 3600 * 1000) {
-      await run(env, "UPDATE push_log SET status = 'expired', payload = NULL WHERE key = ?", row.key);
+    const payload = valid.get(row.key);
+    if (!payload || (row.due_at && nowMs - Date.parse(row.due_at) > 24 * 3600 * 1000)) {
+      // gone (dismissed, deleted, skipped) or too old: never send it
+      await run(env, "UPDATE push_log SET status = 'expired', payload = NULL WHERE key = ? AND status = 'pending'", row.key);
       continue;
     }
-    if (sender.remaining() <= 0) break; // the rest stays pending for the next run
+    if (sender.remaining() < count.n) break; // a row goes to every device or waits for the next run
+    // Atomic claim: an overlapping run (cron + manual) skips rows already being sent.
+    const claim = await run(env, "UPDATE push_log SET status = 'sending', last_error_at = ? WHERE key = ? AND status = 'pending'", nowIso(), row.key);
+    if (changes(claim) !== 1) continue;
     try {
-      const r = await sendToAll(env, sender, JSON.parse(row.payload || '{}') as PushPayload);
+      const r = await sendToAll(env, sender, payload);
       total.sent += r.sent;
       total.failed += r.failed;
       if (r.sent > 0) await run(env, "UPDATE push_log SET status = 'sent', sent_at = ?, payload = NULL WHERE key = ?", nowIso(), row.key);
-      else if (r.attempted > 0) await run(env, 'UPDATE push_log SET attempts = attempts + 1, last_error_at = ? WHERE key = ?', nowIso(), row.key);
+      else await run(env, "UPDATE push_log SET status = 'pending', attempts = attempts + ?, last_error_at = ? WHERE key = ?", r.attempted > 0 ? 1 : 0, nowIso(), row.key);
     } catch {
-      total.failed++; // the row stays pending, so the next run tries again
+      total.failed++;
+      try { await run(env, "UPDATE push_log SET status = 'pending' WHERE key = ?", row.key); } catch { /* reset after 15 min */ }
     }
   }
   return total;
