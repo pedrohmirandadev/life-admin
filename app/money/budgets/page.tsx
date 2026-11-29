@@ -7,29 +7,33 @@ import { useApp } from '../../../components/app-context';
 import { str } from '../../../components/FormDialog';
 import { Bar, Chip, Empty, ErrorCard, Group, Loading, PageHeader, Row, Section, useLoad, useMoney } from '../../../components/ui';
 
+type Budgeted = BudgetStatus & { rollover?: number };
+
 export default function BudgetsPage() {
   const { today, openForm, toast, confirm } = useApp();
   const m = useMoney();
   const month = today.slice(0, 7);
   const { data, error, reload } = useLoad(async () => {
-    const [b, c] = await Promise.all([get<{ budgets: BudgetStatus[] }>(`/api/budgets?month=${month}`), get<{ categories: Category[] }>('/api/categories')]);
+    const [b, c] = await Promise.all([get<{ budgets: Budgeted[] }>(`/api/budgets?month=${month}`), get<{ categories: Category[] }>('/api/categories')]);
     return { budgets: b.budgets, categories: c.categories.filter((x) => x.kind === 'expense') };
   });
   const header = <PageHeader title="Budgets" back={{ href: '/money', label: 'Money' }} />;
   if (error) return <>{header}<ErrorCard error={error} retry={reload} /></>;
   if (!data) return <>{header}<Loading /></>;
 
-  const edit = (b?: BudgetStatus): void => openForm({
+  const edit = (b?: Budgeted): void => openForm({
     title: b ? `Budget: ${b.category}` : 'New budget',
     intro: 'A standing monthly limit. With rollover, what you don’t spend (or overspend) carries into the next month.',
     fields: [
       { name: 'category_id', label: 'Category', type: 'select', value: b?.category_id ?? data.categories[0]?.id,
         options: (b ? data.categories.filter((c) => c.id === b.category_id) : data.categories.filter((c) => !data.budgets.some((x) => x.category_id === c.id))).map((c) => ({ value: c.id, label: c.name })) },
       { name: 'limit', label: 'Limit per month', inputMode: 'decimal', required: true, value: b ? m.input(b.limit_minor) : '' },
-      { name: 'rollover', label: 'Roll over unused amount', type: 'checkbox', value: b ? b.carried_minor !== 0 : false },
+      { name: 'rollover', label: 'Roll over unused amount', type: 'checkbox', value: b ? !!b.rollover : false },
     ],
     onSubmit: async (v) => {
-      await put(`/api/budgets/${str(v.category_id)}`, { limit_minor: parseMoney(v.limit), rollover: v.rollover === true });
+      // Only send rollover when the user changed it; otherwise the server keeps what it has.
+      const changed = v.rollover === true !== !!b?.rollover;
+      await put(`/api/budgets/${str(v.category_id)}`, { limit_minor: parseMoney(v.limit), ...(changed ? { rollover: v.rollover === true } : {}) });
       toast('Saved');
       reload();
     },

@@ -14,6 +14,8 @@ async function readText(file: File): Promise<string> {
   return utf8.includes('�') ? new TextDecoder('windows-1252').decode(buf) : utf8;
 }
 
+type Preview = ImportPreview & { balance_applies?: boolean };
+
 const SOURCE_LABEL: Record<string, string> = { nubank_account_csv: 'Nubank account CSV', nubank_card_csv: 'Nubank card CSV', ofx: 'OFX statement' };
 
 export default function ImportPage() {
@@ -25,7 +27,7 @@ export default function ImportPage() {
   });
   const [accountId, setAccountId] = useState('acc_main');
   const [file, setFile] = useState<{ name: string; content: string } | null>(null);
-  const [preview, setPreview] = useState<ImportPreview | null>(null);
+  const [preview, setPreview] = useState<Preview | null>(null);
   const [overrides, setOverrides] = useState<Record<number, string>>({});
   const [setBalance, setSetBalance] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -35,20 +37,30 @@ export default function ImportPage() {
   if (!data) return <>{header}<Loading /></>;
 
   const body = (): Record<string, unknown> => ({ account_id: accountId, content: file!.content, file_name: file!.name });
-  const pick = async (f: File | null, acc = accountId): Promise<void> => {
-    setPreview(null); setOverrides({});
-    if (!f) { setFile(null); return; }
+  const runPreview = async (acc: string, f: { name: string; content: string }): Promise<void> => {
     setBusy(true);
     try {
-      const content = await readText(f);
-      setFile({ name: f.name, content });
-      const p = await post<ImportPreview>('/api/import/preview', { account_id: acc, content, file_name: f.name });
+      let target = acc;
+      let p = await post<Preview>('/api/import/preview', { account_id: target, content: f.content, file_name: f.name });
+      // Card files belong to the card account: switch and preview again so the counts are for that account.
+      if (p.source === 'nubank_card_csv' && target === 'acc_main' && data.accounts.some((a) => a.id === 'acc_card')) {
+        target = 'acc_card';
+        setAccountId(target);
+        p = await post<Preview>('/api/import/preview', { account_id: target, content: f.content, file_name: f.name });
+      }
       setPreview(p);
-      // Card files belong to the card account.
-      if (p.source === 'nubank_card_csv' && acc === 'acc_main' && data.accounts.some((a) => a.id === 'acc_card')) setAccountId('acc_card');
+      setSetBalance(p.balance_applies !== false);
     } catch (e) {
+      setPreview(null);
       toast(e instanceof Error ? e.message : 'Could not read that file', 'bad');
     } finally { setBusy(false); }
+  };
+  const pick = async (f: File | null): Promise<void> => {
+    setPreview(null); setOverrides({});
+    if (!f) { setFile(null); return; }
+    const loaded = { name: f.name, content: await readText(f) };
+    setFile(loaded);
+    await runPreview(accountId, loaded);
   };
 
   const commit = async (): Promise<void> => {
@@ -56,7 +68,7 @@ export default function ImportPage() {
     setBusy(true);
     try {
       const r = await post<{ batch: ImportBatch }>('/api/import/commit', {
-        ...body(), set_balance: setBalance && !!preview.balance,
+        ...body(), set_balance: setBalance && !!preview.balance && preview.balance_applies !== false,
         overrides: Object.entries(overrides).map(([line, category_id]) => ({ line: Number(line), category_id })),
       });
       toast(`Imported ${r.batch.rows_new} transactions`);
@@ -73,12 +85,12 @@ export default function ImportPage() {
       {header}
       <div className="card">
         <label>Account
-          <select value={accountId} onChange={(e) => { setAccountId(e.target.value); setPreview(null); }}>
+          <select value={accountId} onChange={(e) => { setAccountId(e.target.value); setOverrides({}); if (file) void runPreview(e.target.value, file); else setPreview(null); }}>
             {data.accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
           </select>
         </label>
         <label>File
-          <input type="file" accept=".csv,.ofx,.qfx,text/csv" onChange={(e) => void pick(e.target.files?.[0] ?? null, accountId)} />
+          <input type="file" accept=".csv,.ofx,.qfx,text/csv" onChange={(e) => { const f = e.target.files?.[0] ?? null; e.target.value = ''; void pick(f); }} />
         </label>
         <p className="muted small">The file stays between you and your own server. No bank passwords are ever needed.</p>
       </div>
@@ -92,9 +104,12 @@ export default function ImportPage() {
               <div className="stat"><div className="label">Already imported</div><div className="value">{preview.counts.duplicate}</div></div>
               <div className="stat"><div className="label">Errors</div><div className={`value ${preview.counts.error ? 'bad' : ''}`}>{preview.counts.error}</div></div>
             </div>
-            {preview.balance && (
+            {preview.balance && preview.balance_applies !== false && (
               <label className="row"><span>Set balance to {m.money(preview.balance.amount_minor)} ({fmtDate(preview.balance.date)})</span>
                 <input type="checkbox" className="check" checked={setBalance} onChange={(e) => setSetBalance(e.target.checked)} /></label>
+            )}
+            {preview.balance && preview.balance_applies === false && (
+              <p className="muted small">This statement’s balance ({fmtDate(preview.balance.date)}) is older than the balance already set, so it won’t replace it.</p>
             )}
             <div className="actions"><button disabled={busy || (!fresh.length && !preview.balance)} onClick={() => void commit()}>Import {fresh.length} transactions</button></div>
           </div>

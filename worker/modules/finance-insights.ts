@@ -13,6 +13,9 @@ import type {
   Account, Bill, Budget, BudgetStatus, Forecast, ForecastDay, ForecastEvent, Nudge, Settings,
 } from '../../shared/types.ts';
 
+/** Whole-word containment on normalized text: "gas" is not inside "posto gasolina". */
+export const hasWords = (norm: string, pattern: string): boolean => !!pattern && ` ${norm} `.includes(` ${pattern} `);
+
 // ---------------------------------------------------------------- budgets
 function spentOf(totalMinor: number): number {
   return Math.max(0, -totalMinor);
@@ -28,12 +31,13 @@ export async function budgetStatuses(env: Env, settings: Settings, month: string
   void settings;
   const budgets = await all<Budget>(env,
     'SELECT b.*, c.name AS category FROM budgets b JOIN categories c ON c.id = b.category_id ORDER BY c.name');
-  if (!budgets.length) return [];
+  const active = budgets.filter((b) => b.start_month <= month);
+  if (!active.length) return [];
   const spentRows = await all<{ category_id: string; month: string; total: number }>(env,
     `SELECT category_id, substr(date, 1, 7) AS month, SUM(amount_minor) AS total FROM transactions
       WHERE deleted_at IS NULL AND substr(date, 1, 7) <= ? GROUP BY category_id, substr(date, 1, 7)`, month);
   const spent = new Map(spentRows.map((r) => [`${r.category_id}|${r.month}`, spentOf(r.total)]));
-  return budgets.map((b) => {
+  return active.map((b) => {
     let carried = 0;
     if (b.rollover && b.start_month < month) {
       for (let m = b.start_month; m < month; m = addMonthsToKey(m, 1)) {
@@ -62,7 +66,7 @@ function alreadyMatched(b: Bill, date: string, txs: RecentTx[]): boolean {
   const span = b.interval_months === 12 ? 30 : 12;
   const lo = addDays(date, -span), hi = addDays(date, span);
   return txs.some((t) => t.date >= lo && t.date <= hi && (b.kind === 'income' ? t.amount_minor > 0 : t.amount_minor < 0)
-    && normalizePayee(t.payee).includes(pattern));
+    && hasWords(normalizePayee(t.payee), pattern));
 }
 
 const dayOf = (a: Account | undefined): number | null => a?.card_due_day ?? null;
@@ -76,7 +80,15 @@ export async function buildForecast(env: Env, settings: Settings, days = 30, now
   const cards = accounts.filter((a) => a.in_forecast && a.type === 'credit');
   const cashIds = new Set(cash.map((a) => a.id));
   const cardIds = new Set(cards.map((a) => a.id));
-  const startBalance = cash.reduce((s, a) => s + a.balance_minor, 0);
+  const known = cash.filter((a) => a.anchor_date);
+  const startBalance = known.reduce((s, a) => s + a.balance_minor, 0);
+  if (!known.length) {
+    // No balance was ever set: a forecast would be fiction.
+    return {
+      from, to, start_balance_minor: 0, accounts: [], days: [], lowest: { date: from, balance_minor: 0 }, end_balance_minor: 0,
+      stale_accounts: cash.map((a) => a.name),
+    };
+  }
 
   const bills = (await listBills(env, from)).filter((b) => b.active);
   const txs = await all<RecentTx>(env,
@@ -138,7 +150,7 @@ export async function buildForecast(env: Env, settings: Settings, days = 30, now
   }
   return {
     from, to, start_balance_minor: startBalance,
-    accounts: cash.map((a) => ({ id: a.id, name: a.name, balance_minor: a.balance_minor, anchor_date: a.anchor_date })),
+    accounts: known.map((a) => ({ id: a.id, name: a.name, balance_minor: a.balance_minor, anchor_date: a.anchor_date })),
     days: outDays, lowest, end_balance_minor: balance,
     stale_accounts: cash.filter((a) => !a.anchor_date || diffDays(a.anchor_date, from) > 7).map((a) => a.name),
   };
@@ -174,7 +186,7 @@ export function detectSubscriptions(txs: DetectTx[], bills: Pick<Bill, 'payee' |
   }
   const out: SubscriptionSuggestion[] = [];
   for (const [key, list] of groups) {
-    if (known.some((p) => key.includes(p) || p.includes(key))) continue;
+    if (known.some((p) => hasWords(key, p) || hasWords(p, key))) continue;
     const sorted = list.slice().sort((a, b) => a.date.localeCompare(b.date));
     const series: DetectTx[] = [sorted.at(-1)!];
     let interval: 1 | 12 | null = null;
@@ -226,8 +238,7 @@ export async function buildNudges(env: Env, settings: Settings, now: Date = new 
   for (const s of detectSubscriptions(txs, bills, today)) {
     const id = `finance:subscription_suggest:${slug(s.key)}`;
     const yearly = s.intervalMonths === 12;
-    const next = addDays(s.lastDate, yearly ? 365 : 30);
-    out.push({
+        out.push({
       id, module: 'finance', kind: 'subscription_suggest', severity: 'info', push: false,
       title: `Is ${s.payee} a subscription?`,
       body: yearly ? `Charged ${m(s.amountMinor)} once a year.` : `Charged ${m(s.amountMinor)} every month — ${m(s.amountMinor * 12)} a year.`,
@@ -235,7 +246,7 @@ export async function buildNudges(env: Env, settings: Settings, now: Date = new 
         {
           label: 'Add as subscription', method: 'POST', path: '/api/bills', dismisses: true, style: 'primary',
           body: {
-            payee: s.payee, amount_minor: s.amountMinor, kind: 'subscription', day_of_month: Number(next.slice(8, 10)),
+            payee: s.payee, amount_minor: s.amountMinor, kind: 'subscription', day_of_month: Number(s.lastDate.slice(8, 10)),
             interval_months: s.intervalMonths, start_date: s.lastDate, category_id: 'cat_subscriptions',
             account_id: s.accountId, match_pattern: s.key, autopay: true,
           },
@@ -250,9 +261,9 @@ export async function buildNudges(env: Env, settings: Settings, now: Date = new 
   for (const b of bills.filter((x) => x.active && x.kind !== 'income')) {
     const pattern = billPattern(b);
     const yearly = b.interval_months === 12;
-    if (pattern) {
+    if (pattern && b.kind === 'subscription') {
       const since = addDays(today, yearly ? -400 : -45);
-      const latest = recent.filter((t) => t.date >= since && normalizePayee(t.payee).includes(pattern)).at(-1);
+      const latest = recent.filter((t) => t.date >= since && hasWords(normalizePayee(t.payee), pattern)).at(-1);
       if (latest && -latest.amount_minor * 100 > b.amount_minor * 102) {
         const price = -latest.amount_minor;
         const more = (price - b.amount_minor) * (yearly ? 1 : 12);
@@ -315,7 +326,12 @@ export async function buildNudges(env: Env, settings: Settings, now: Date = new 
     }
   }
   for (const a of cash) {
-    if (a.anchor_date && diffDays(a.anchor_date, today) > 14) {
+    if (!a.anchor_date) {
+      out.push({
+        id: `finance:stale_balance:${a.id}:never`, module: 'finance', kind: 'stale_balance', severity: 'info', push: false, actions: [],
+        title: `Set your ${a.name} balance to see your forecast`, body: 'Type today’s balance in Money, or import a statement that includes it.',
+      });
+    } else if (diffDays(a.anchor_date, today) > 14) {
       out.push({
         id: `finance:stale_balance:${a.id}:${a.anchor_date}`, module: 'finance', kind: 'stale_balance', severity: 'info', push: false, actions: [],
         title: `Update the balance of ${a.name}`, body: `Last set ${diffDays(a.anchor_date, today)} days ago — the forecast depends on it.`,

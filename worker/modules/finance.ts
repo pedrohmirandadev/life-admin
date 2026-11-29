@@ -111,6 +111,7 @@ const ACCOUNT_TYPES = ['checking', 'savings', 'credit', 'cash', 'investment', 'o
 async function saveAccount(env: Env, settings: Settings, b: Body, existing: Account | null): Promise<string> {
   const id = existing?.id ?? newId();
   const type = oneOf(b, 'type', ACCOUNT_TYPES, { required: !existing }) ?? existing!.type;
+  if (existing?.id === MAIN_ACCOUNT && type !== existing.type) throw badRequest('The main account must stay a checking account');
   const name = 'name' in b || !existing ? str(b, 'name', { max: 80 }) : existing.name;
   const institution = 'institution' in b ? str(b, 'institution', { required: false, max: 80 }) : existing?.institution ?? null;
   const day = (k: string, old: number | null): number | null => (k in b ? int(b, k, { required: false, min: 1, max: 31 }) : old);
@@ -285,7 +286,8 @@ export function register(router: Router): void {
   router.get('/api/budgets', async ({ env, url, settings }) => {
     const month = url.searchParams.get('month') || todayIn(settings.timezone).slice(0, 7);
     if (!isValidMonth(month)) throw badRequest('month must be YYYY-MM');
-    return json({ month, budgets: await budgetStatuses(env, settings, month) });
+    const rollover = new Map((await all<{ category_id: string; rollover: number }>(env, 'SELECT category_id, rollover FROM budgets')).map((r) => [r.category_id, r.rollover]));
+    return json({ month, budgets: (await budgetStatuses(env, settings, month)).map((b) => ({ ...b, rollover: rollover.get(b.category_id) ?? 0 })) });
   });
 
   router.put('/api/budgets/:categoryId', async ({ request, env, params, settings }) => {

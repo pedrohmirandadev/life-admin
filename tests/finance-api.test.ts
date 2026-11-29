@@ -103,10 +103,15 @@ test('import: card CSV hashes refs per n-th occurrence; OFX sets balance; size c
   assert.equal(a.data.batch.rows_new, 2); // two identical purchases are both kept
   const b = await call('POST', '/api/import/commit', { account_id: 'acc_card', content: card });
   assert.equal(b.data.batch.rows_new, 0);
-  const ofx = `OFXHEADER:100\n<OFX><STMTTRN><DTPOSTED>20261110<TRNAMT>-5,00<FITID>Z1<NAME>Loja</STMTTRN><LEDGERBAL><BALAMT>777.00<DTASOF>20261110</LEDGERBAL></OFX>`;
-  const c = await call('POST', '/api/import/commit', { account_id: 'acc_main', content: ofx, set_balance: true });
-  assert.equal(c.data.account.balance_minor, 70_200); // 777,00 minus the later test transactions of 20 and 21 Nov
-  assert.equal(c.data.account.anchor_date, '2026-11-10');
+  const ofx = (date: string) => `OFXHEADER:100\n<OFX><STMTTRN><DTPOSTED>${date}<TRNAMT>-5,00<FITID>Z${date}<NAME>Loja</STMTTRN><LEDGERBAL><BALAMT>777.00<DTASOF>${date}</LEDGERBAL></OFX>`;
+  // An older statement must not overwrite the newer balance (anchor is 2026-11-20 from the first test).
+  const older = await call('POST', '/api/import/commit', { account_id: 'acc_main', content: ofx('20261110'), set_balance: true });
+  assert.equal(older.data.account.balance_minor, 97_500);
+  assert.equal(older.data.account.anchor_date, '2026-11-20');
+  assert.equal((await call('POST', '/api/import/preview', { account_id: 'acc_main', content: ofx('20261110') })).data.balance_applies, false);
+  const c = await call('POST', '/api/import/commit', { account_id: 'acc_main', content: ofx('20261125'), set_balance: true });
+  assert.equal(c.data.account.balance_minor, 77_700);
+  assert.equal(c.data.account.anchor_date, '2026-11-25');
   const big = 'date,title,amount\n' + 'x'.repeat(2 * 1024 * 1024 + 10);
   assert.equal((await call('POST', '/api/import/preview', { account_id: 'acc_card', content: big })).status, 413);
   assert.equal((await call('POST', '/api/import/preview', { account_id: 'acc_card', content: 'nope' })).status, 400);
@@ -297,4 +302,107 @@ test('budget nudges: near at 85%, over pushes', async () => {
   assert.equal(near.push, false);
   assert.equal(over.id, 'finance:budget_over:cat_health:2026-12');
   assert.equal(over.push, true);
+});
+
+test('import: instalments with different numbers are different rows; re-import adds none', async () => {
+  const oct = 'date,title,amount\n2026-10-05,Amazon - Parcela 4/10,100.00\n';
+  const nov = 'date,title,amount\n2026-11-05,Amazon - Parcela 5/10,100.00\n2026-10-05,Amazon - Parcela 4/10,100.00\n';
+  const same = 'date,title,amount\n2026-11-05,Amazon - Parcela 4/10,100.00\n2026-11-05,Amazon - Parcela 5/10,100.00\n';
+  assert.equal((await call('POST', '/api/import/commit', { account_id: 'acc_card', content: oct })).data.batch.rows_new, 1);
+  assert.equal((await call('POST', '/api/import/commit', { account_id: 'acc_card', content: nov })).data.batch.rows_new, 1);
+  assert.equal((await call('POST', '/api/import/commit', { account_id: 'acc_card', content: nov })).data.batch.rows_new, 0);
+  assert.equal((await call('POST', '/api/import/commit', { account_id: 'acc_card', content: same })).data.batch.rows_new, 1);
+});
+
+test('import: repeated FITID in one file is an error row', async () => {
+  const ofx = '<OFX><STMTTRN><DTPOSTED>20261101<TRNAMT>-1.00<FITID>R1<NAME>A</STMTTRN><STMTTRN><DTPOSTED>20261102<TRNAMT>-2.00<FITID>R1<NAME>B</STMTTRN></OFX>';
+  const p = (await call('POST', '/api/import/preview', { account_id: 'acc_main', content: ofx })).data;
+  assert.deepEqual(p.counts, { new: 1, duplicate: 0, error: 1 });
+  assert.equal(p.rows[1].error, 'Repeated id in this file');
+});
+
+test('import: undo is a soft delete; re-import restores undone rows but not hand-deleted ones', async () => {
+  const csv = 'date,title,amount\n2026-08-01,Loja Alfa,10.00\n2026-08-02,Loja Beta,20.00\n';
+  const c1 = await call('POST', '/api/import/commit', { account_id: 'acc_card', content: csv });
+  const rows = (await call('GET', '/api/transactions?month=2026-08&account_id=acc_card')).data.transactions;
+  assert.equal(rows.length, 2);
+  await call('DELETE', `/api/transactions/${rows.find((t: Json) => t.payee === 'Loja Beta').id}`); // by hand
+  await call('DELETE', `/api/import/batches/${c1.data.batch.id}`);
+  const raw = (e: Env) => (e.DB as unknown as { raw: { prepare(s: string): { all(): Json[] } } }).raw.prepare("SELECT payee, deleted_at, import_batch_id FROM transactions WHERE date LIKE '2026-08%'").all();
+  assert.equal(raw(env).length, 2); // nothing was physically deleted
+  const c2 = await call('POST', '/api/import/commit', { account_id: 'acc_card', content: csv });
+  assert.equal(c2.data.batch.rows_new, 1); // Alfa restored
+  assert.equal(c2.data.batch.rows_duplicate, 1); // Beta was deleted by hand: stays deleted
+  const after = (await call('GET', '/api/transactions?month=2026-08&account_id=acc_card')).data.transactions;
+  assert.deepEqual(after.map((t: Json) => t.payee), ['Loja Alfa']);
+  assert.equal(after[0].import_batch_id, c2.data.batch.id);
+  assert.equal(raw(env).length, 2);
+});
+
+test('import: 2,000 rows + 50 overrides stay within the D1 query budget; more than 2,000 rows is refused', async () => {
+  let queries = 0;
+  const counting = { ...env, DB: { prepare: (sql: string) => { queries++; return env.DB.prepare(sql); } } } as Env;
+  const lines = ['date,title,amount'];
+  for (let i = 0; i < 2000; i++) lines.push(`2025-01-${String((i % 28) + 1).padStart(2, '0')},Loja ${i % 40} ${i},${(i % 90) + 1}.50`);
+  const overrides = Array.from({ length: 50 }, (_, i) => ({ line: i + 2, category_id: 'cat_shopping' }));
+  const res = await handle(new Request(ORIGIN + '/api/import/commit', {
+    method: 'POST', headers: { origin: ORIGIN, cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ account_id: 'acc_card', content: lines.join('\n'), overrides }),
+  }), counting);
+  assert.equal(res.status, 201);
+  const data: Json = await res.json();
+  assert.equal(data.batch.rows_new, 2000);
+  assert.ok(queries <= 40, `used ${queries} queries`);
+  lines.push('2025-02-01,One too many,1.00');
+  const big = await call('POST', '/api/import/preview', { account_id: 'acc_card', content: lines.join('\n') });
+  assert.equal(big.status, 413);
+  assert.match(big.data.error, /more than 2,000 lines/);
+});
+
+test('word matching: "Gas" bill is neither paid nor raised by "Posto Gasolina"', async () => {
+  const e = await freshEnv();
+  await exec(e, "UPDATE accounts SET anchor_balance_minor = 100000, anchor_date = ? WHERE id = 'acc_main'", TODAY);
+  await bill(e, 'g1', 'Gás', 10_000, 'subscription', 3, null);
+  await exec(e, `INSERT INTO transactions (id, date, amount_minor, currency, category_id, payee, created_at, account_id)
+                 VALUES ('t1', '2026-11-30', -25000, 'BRL', 'cat_transport', 'Posto Gasolina', 'x', 'acc_main')`);
+  assert.ok(!(await buildNudges(e, settings, NOW)).some((n) => n.kind === 'price_increase'));
+  const f = await buildForecast(e, settings, 5, NOW);
+  assert.equal(f.days.flatMap((d) => d.events).length, 1, 'the Gás bill is still expected');
+  // a real "Gas" charge does count
+  await exec(e, `INSERT INTO transactions (id, date, amount_minor, currency, category_id, payee, created_at, account_id)
+                 VALUES ('t2', '2026-11-30', -12000, 'BRL', 'cat_utilities', 'GAS NATURAL', 'x', 'acc_main')`);
+  assert.ok((await buildNudges(e, settings, NOW)).some((n) => n.kind === 'price_increase'));
+});
+
+test('price_increase is for subscriptions only; suggestion day is the last charge day', async () => {
+  const e = await freshEnv();
+  await bill(e, 'x1', 'Luz Exemplo', 10_000, 'bill', 3, null);
+  await exec(e, `INSERT INTO transactions (id, date, amount_minor, currency, category_id, payee, created_at, account_id)
+                 VALUES ('t1', '2026-11-25', -19000, 'BRL', 'cat_utilities', 'LUZ EXEMPLO', 'x', 'acc_main')`);
+  assert.ok(!(await buildNudges(e, settings, NOW)).some((n) => n.kind === 'price_increase'));
+  for (const d of ['2026-09-17', '2026-10-17', '2026-11-17']) {
+    await exec(e, `INSERT INTO transactions (id, date, amount_minor, currency, category_id, payee, created_at, account_id)
+                   VALUES (?, ?, -3990, 'BRL', 'cat_subscriptions', 'Streaming Novo', 'x', 'acc_card')`, 'n' + d, d);
+  }
+  const s = (await buildNudges(e, settings, NOW)).find((n) => n.kind === 'subscription_suggest')!;
+  assert.equal(s.actions[0]!.body!.day_of_month, 17);
+});
+
+test('forecast: no balance ever set → empty forecast; never-set nudge; main account stays checking', async () => {
+  const e = await freshEnv();
+  const f = await buildForecast(e, settings, 30, NOW);
+  assert.deepEqual([f.days.length, f.stale_accounts], [0, ['Nubank account']]);
+  const n = (await buildNudges(e, settings, NOW)).find((x) => x.kind === 'stale_balance')!;
+  assert.equal(n.push, false);
+  assert.match(n.title, /Set your Nubank account balance/);
+  assert.equal((await call('PUT', '/api/accounts/acc_main', { type: 'cash' })).status, 400);
+});
+
+test('budgets: not reported before start_month; rollover kept when absent from PUT', async () => {
+  await call('PUT', '/api/budgets/cat_travel', { limit_minor: 10_000, rollover: true, start_month: '2026-06' });
+  assert.ok(!(await budgetStatuses(env, settings, '2026-05')).some((s) => s.category_id === 'cat_travel'));
+  await call('PUT', '/api/budgets/cat_travel', { limit_minor: 20_000 });
+  const list = (await call('GET', '/api/budgets?month=2026-07')).data.budgets.find((b: Json) => b.category_id === 'cat_travel');
+  assert.equal(list.rollover, 1);
+  assert.equal(list.limit_minor, 20_000);
 });
