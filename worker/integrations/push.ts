@@ -296,10 +296,17 @@ export async function dispatchNotifications(env: Env, settings: Settings, deps: 
   const total = { sent: 0, failed: 0 };
 
   /** Store the notification as pending (once per key); it is sent below and retried until it lands or 24 h pass. */
-  const enqueue = async (key: string, payload: PushPayload, dueAt: Date): Promise<void> => {
+  // Alerts: moving an item changes its due time, which re-arms a key that was already sent or expired.
+  // Nudges: the due time is "now", so an existing key is never touched (a nudge is sent once, ever).
+  // No notification text is stored: the payload is rebuilt at send time.
+  const enqueue = async (key: string, dueAt: Date, rearm: boolean): Promise<void> => {
+    const rearmSql = rearm
+      ? `ON CONFLICT(key) DO UPDATE SET status = 'pending', due_at = excluded.due_at, attempts = 0, sent_at = excluded.sent_at
+           WHERE push_log.status IN ('sent', 'expired', 'pending') AND push_log.due_at IS NOT excluded.due_at`
+      : 'ON CONFLICT(key) DO NOTHING';
     await run(env,
-      `INSERT OR IGNORE INTO push_log (key, sent_at, status, attempts, payload, due_at) VALUES (?, ?, 'pending', 0, ?, ?)`,
-      key, nowIso(), JSON.stringify(payload), dueAt.toISOString());
+      `INSERT INTO push_log (key, sent_at, status, attempts, payload, due_at) VALUES (?, ?, 'pending', 0, NULL, ?) ${rearmSql}`,
+      key, nowIso(), dueAt.toISOString());
   };
 
   // A run that died while sending leaves 'sending' rows behind; hand them back after 15 minutes.
@@ -328,7 +335,7 @@ export async function dispatchNotifications(env: Env, settings: Settings, deps: 
         if (at <= nowMs - 24 * 3600000 || at > nowMs) continue;
         const key = `alert:${item.id}:${offset}`;
         valid.set(key, { title: clip(priv(item.title) || 'Reminder', 120), body: whenText(item, today), url: itemUrl(item) });
-        if (at > winStart) await enqueue(key, valid.get(key)!, new Date(at));
+        if (at > winStart) await enqueue(key, new Date(at), true);
       }
     }
   }
@@ -338,7 +345,7 @@ export async function dispatchNotifications(env: Env, settings: Settings, deps: 
     if (!n.push) continue;
     const key = `nudge:${n.id}`;
     valid.set(key, { title: clip(priv(n.title), 120), body: clip(n.body ? priv(n.body) : '', 200), url: '/' });
-    await enqueue(key, valid.get(key)!, now);
+    await enqueue(key, now, false);
   }
 
   // Send everything pending: what just came due plus earlier failures (retried hourly for 24 h).

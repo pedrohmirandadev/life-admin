@@ -446,3 +446,24 @@ test('stripMoney keeps words that merely start with a currency code', () => {
   assert.equal(stripMoney('Pay 50 reais now'), 'Pay now');
   assert.equal(stripMoney('Pay 50 Reais now'), 'Pay now');
 });
+
+test('moving a reminder after its alert was sent alerts again at the new time, once', async () => {
+  await addDevice(newDevice());
+  const created = await api('POST', '/api/reminders', { title: 'Call dentist', date: '2026-12-10', time: '15:00' });
+  assert.equal(created.status, 201);
+  const id = created.data.reminder.id as string;
+  const { provider: remindersProvider } = await import('../worker/modules/reminders.ts');
+  const deps = { providers: [remindersProvider], nudgeProviders: [], fetchImpl };
+  const run = async (iso: string): Promise<number> => (await dispatchNotifications(env, settings, deps, new Date(iso))).sent;
+  assert.equal(await run('2026-12-10T18:05:00Z'), 1); // 15:00 local
+  assert.equal(await run('2026-12-10T19:05:00Z'), 0);
+  assert.equal((await api('PUT', `/api/reminders/${id}`, { time: '17:00' })).status, 200);
+  assert.equal(await run('2026-12-10T19:30:00Z'), 0, 'not yet');
+  assert.equal(await run('2026-12-10T20:05:00Z'), 1); // 17:00 local
+  assert.equal(await run('2026-12-10T20:35:00Z'), 0, 'only once');
+  assert.equal((await api('PUT', `/api/reminders/${id}`, { date: '2026-12-12' })).status, 200);
+  assert.equal(await run('2026-12-12T20:05:00Z'), 1);
+  assert.equal(await run('2026-12-12T21:05:00Z'), 0);
+  const stored = await env.DB.prepare('SELECT COUNT(*) AS n FROM push_log WHERE payload IS NOT NULL').bind().first<{ n: number }>();
+  assert.equal(stored?.n, 0, 'no notification text at rest');
+});
