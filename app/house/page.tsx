@@ -221,7 +221,7 @@ export default function HousePage() {
     const maxSim = top?.max_price_minor
       ? (await optional(post<{ simulation: HouseSimulation | null }>('/api/house/simulate', { price_minor: top.max_price_minor, purchase_month: top.purchase_month })))?.simulation ?? null
       : null;
-    return { ...house, goal, goals: goals.goals.filter((g) => g.status === 'active'), maxSim };
+    return { ...house, goal, goals: goals.goals.filter((g) => g.status === 'active' || g.id === goal?.id), maxSim };
   });
   const goalForm = useGoalForm((created) => {
     // A goal made from this page becomes the house goal.
@@ -243,7 +243,7 @@ export default function HousePage() {
             <>
               <GoalCard goal={goal} compact onChanged={reload}
                 extraStat={plan.fgts_balance_minor > 0 ? { label: 'FGTS', value: m.short(plan.fgts_balance_minor) } : undefined} />
-              {goals.length > 1 && (
+              {(goals.length > 1 || goal.status !== 'active') && (
                 <label className="field"><span>House goal</span>
                   <select value={goal.id} onChange={(e) => { put('/api/house', { goal_id: e.target.value }).then(reload, reload); }}>
                     {goals.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}

@@ -84,6 +84,8 @@ export function computePlan(goal: Goal, contributions: Contribution[], currentMo
   let status: GoalPlan['status'] = 'not_started';
   if (balanceNow >= goal.target_minor) status = 'reached';
   else if (lastLogged) status = (statusGap ?? 0) < -0.1 * planDeposit ? 'behind' : 'on_track'; // under 10% of a month's deposit is noise
+  // Deadline guard: when every month is logged and the target was still missed, say so.
+  if (status === 'on_track' && remaining === 0 && goal.target_minor - balanceNow > Math.max(100, 0.01 * planDeposit)) status = 'behind';
   const thisMonthRow = rows.find((x) => x.month === currentMonth);
   return {
     months: n,

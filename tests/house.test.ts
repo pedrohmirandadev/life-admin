@@ -495,3 +495,14 @@ test('fgts_update action only re-stamps the date (no stale balance sent)', async
   const f = (await nudgeProvider.listNudges(env, settings)).find((n) => n.kind === 'fgts_update')!;
   assert.deepEqual(f.actions[0]!.body, { fgts_confirm: true });
 });
+
+test('deadline guard: 90% of the plan every month ends behind; following the plan ends on track or reached', () => {
+  const g = baseGoal; // R$100k from zero in 13 months
+  const dep = computePlan(g, [], g.start_month).plan_deposit_minor;
+  const months = Array.from({ length: 13 }, (_, k) => addMonthsToKey(g.start_month, k));
+  const ninety = computePlan(g, months.map((month) => ({ month, amount_minor: Math.round(dep * 0.9) })), g.target_month);
+  assert.equal(ninety.months_remaining, 0);
+  assert.equal(ninety.status, 'behind');
+  const exact = computePlan(g, months.map((month) => ({ month, amount_minor: dep })), g.target_month);
+  assert.ok(exact.status === 'on_track' || exact.status === 'reached', exact.status);
+});
