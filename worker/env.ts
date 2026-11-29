@@ -38,4 +38,19 @@ export interface Env {
   SESSION_SECRET?: string;
   /** Local development only: the Next.js dev server origin (e.g. http://localhost:3000). */
   DEV_ALLOWED_ORIGIN?: string;
+  /** Web Push (VAPID). Generate once with `node scripts/vapid-keys.ts`; set with `wrangler secret put`. */
+  VAPID_PUBLIC_KEY?: string;
+  VAPID_PRIVATE_KEY?: string;
+  /** Contact for push services, e.g. "mailto:you@example.com". */
+  VAPID_SUBJECT?: string;
+}
+
+/** Cloudflare Cron Trigger event and context (narrow types; the runtime objects satisfy them). */
+export interface ScheduledController {
+  scheduledTime: number;
+  cron: string;
+}
+
+export interface ExecutionContext {
+  waitUntil(promise: Promise<unknown>): void;
 }

@@ -4,22 +4,31 @@
 import { Router } from './core/router.ts';
 import { HttpError, json, readJson, str, bool, badRequest, withSecurityHeaders } from './core/http.ts';
 import {
-  assertConfigured, isAuthenticated, checkPassword, createSessionCookie, clearSessionCookie, assertSameOrigin,
+  assertConfigured, isAuthenticated, checkPassword, createSessionCookie, clearSessionCookie, assertSameOrigin, authenticateBearer,
 } from './core/auth.ts';
 import { getSettings, setSetting } from './core/db.ts';
 import { isValidTimeZone } from './core/dates.ts';
 import { CURRENCY_RE } from './core/money.ts';
 import type { TimedItemProvider } from './core/timed-items.ts';
+import * as nudges from './core/nudges.ts';
+import type { NudgeProvider } from './core/nudges.ts';
 import * as finance from './modules/finance.ts';
 import * as goals from './modules/goals.ts';
 import * as vault from './modules/vault.ts';
 import * as reminders from './modules/reminders.ts';
 import * as gifts from './modules/gifts.ts';
+import * as house from './modules/house.ts';
 import * as calendar from './integrations/calendar.ts';
-import type { Env } from './env.ts';
+import * as bcb from './integrations/bcb.ts';
+import * as push from './integrations/push.ts';
+import * as shortcuts from './integrations/shortcuts.ts';
+import type { Env, ExecutionContext, ScheduledController } from './env.ts';
 
 /** Every module that has dates. Add a provider here and it shows up in the agenda and Apple Calendar. */
 export const providers: TimedItemProvider[] = [finance.provider, goals.provider, vault.provider, reminders.provider, gifts.provider];
+
+/** Every module that has nudges. They show on Home and, when push-worthy, as notifications. */
+export const nudgeProviders: NudgeProvider[] = [finance.nudgeProvider, house.nudgeProvider];
 
 export const LOCALES = ['pt-BR', 'en-US', 'en-GB', 'es-ES', 'pt-PT'] as const;
 
@@ -61,7 +70,27 @@ function buildRouter(): Router {
   reminders.register(r, providers);
   gifts.register(r);
   calendar.register(r);
+  house.register(r);
+  nudges.register(r, nudgeProviders);
+  push.register(r);
+  shortcuts.register(r);
+
+  // Run the hourly jobs now (handy in local dev, where there is no Cron Trigger).
+  r.post('/api/system/run-jobs', async ({ env }) => json(await runScheduled(env)));
   return r;
+}
+
+/** The hourly Cron Trigger: refresh CDI/Selic (daily) and send due notifications. Each task fails on its own. */
+export async function runScheduled(env: Env, now: Date = new Date()): Promise<{ rates: unknown; push: unknown }> {
+  const settings = await getSettings(env);
+  const [rates, sent] = await Promise.allSettled([
+    bcb.refreshRatesIfStale(env, now),
+    push.dispatchNotifications(env, settings, { providers, nudgeProviders }, now),
+  ]);
+  const report = (r: PromiseSettledResult<unknown>): unknown => (r.status === 'fulfilled' ? r.value : { error: 'failed' });
+  if (rates.status === 'rejected') console.error('Rates refresh failed');
+  if (sent.status === 'rejected') console.error('Notification dispatch failed');
+  return { rates: report(rates), push: report(sent) };
 }
 
 const router = buildRouter();
@@ -85,8 +114,19 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     return json({ ok: true }, 200, { 'set-cookie': clearSessionCookie(url) });
   }
 
-  if (!(await isAuthenticated(request, env))) throw new HttpError(401, 'Please log in');
+  // Siri / Shortcuts: a revocable bearer key opens /api/siri/* and nothing else.
+  if (url.pathname.startsWith('/api/siri/')) {
+    if (!(await authenticateBearer(request, env))) {
+      throw new HttpError(401, 'Missing or revoked Shortcuts key. Create a new one in Life Admin → Siri & Shortcuts.');
+    }
+    return dispatch(request, env, url);
+  }
 
+  if (!(await isAuthenticated(request, env))) throw new HttpError(401, 'Please log in');
+  return dispatch(request, env, url);
+}
+
+async function dispatch(request: Request, env: Env, url: URL): Promise<Response> {
   const m = router.match(request.method, url.pathname);
   if (!m) throw new HttpError(404, 'Unknown API route');
   if ('methodNotAllowed' in m) throw new HttpError(405, 'Method not allowed');
@@ -115,4 +155,7 @@ export async function handle(request: Request, env: Env): Promise<Response> {
 
 export default {
   fetch: (request: Request, env: Env): Promise<Response> => handle(request, env),
+  scheduled: (controller: ScheduledController, env: Env, ctx: ExecutionContext): void => {
+    ctx.waitUntil(runScheduled(env, new Date(controller.scheduledTime)));
+  },
 };

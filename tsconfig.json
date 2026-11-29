@@ -40,6 +40,9 @@
   "exclude": [
     "node_modules",
     "out",
-    ".next"
+    ".next",
+    ".worktrees",
+    ".superpowers",
+    ".claude"
   ]
 }

@@ -42,6 +42,16 @@ all linked to **Apple Calendar**.
 - Auth: single user, `APP_PASSWORD` secret → HMAC-signed HttpOnly SameSite=Strict cookie.
 - Vault crypto: WebCrypto PBKDF2-SHA256 (600k) → AES-256-GCM master key; per-doc data keys (lib/vault-crypto.ts).
 - Recurrence: tested in-house RRULE subset (`worker/core/recurrence.ts`).
+- Look (v2): **native iPhone style** (system font, grouped lists, iOS system colours, light + dark). Phone = bottom
+  tabs Home · Money · House · Vault · More; wide screens (≥ 900px) = Mac-style sidebar + two columns. UI kit in `components/ui.tsx`.
+- Import: Nubank CSV (account + card) and any bank's OFX; no bank connections. Card purchases are expenses on the
+  purchase date; paying the card bill is a transfer (never counted twice).
+- Forecast: next 30 days from in-forecast account balances (anchor balance + later transactions) + income, bills,
+  card bill, goal deposits.
+- CDI: Banco Central SGS API (series 4389 CDI, 432 Selic), fetched daily by the hourly Cron job; shown as an estimate.
+- Push: Web Push with VAPID keys (secrets), hourly Cron (`5 * * * *`), sent once per alert/nudge (`push_log`).
+- Siri: Shortcuts call `/api/siri/*` with a revocable bearer key (hash stored); keys never open the rest of the API.
+- No shared access: single user only.
 
 ## Code conventions
 - `shared/types.ts` = API types used by both Worker and app. Change it first when an API changes.
@@ -52,4 +62,6 @@ all linked to **Apple Calendar**.
 - `npm run check` (tsc + tests) must pass before a change is done.
 
 ## Status
-v1 (TypeScript + Next.js) built: goals, finance, bills, vault, reminders, gifts, calendar feed, PWA. See README "Next features".
+v1 (TypeScript + Next.js) built: goals, finance, bills, vault, reminders, gifts, calendar feed, PWA.
+v2 in progress (CONTRACTS.md "v2"): accounts + Nubank/OFX import, budgets, forecast, subscription nudges,
+house simulator + FGTS + CDI, push notifications, Siri/Shortcuts, iOS-style UI.

@@ -2,12 +2,13 @@
 
 import { json, readJson, str, int, oneOf, bool, badRequest, notFound, type Body } from '../core/http.ts';
 import { all, first, run, changes, newId, nowIso } from '../core/db.ts';
-import { isValidDate, isValidMonth, todayIn, daysInMonth } from '../core/dates.ts';
+import { isValidDate, isValidMonth, todayIn, daysInMonth, addDays } from '../core/dates.ts';
 import { monthlyOnDay } from '../core/recurrence.ts';
 import { makeItem, nineAm, type TimedItemProvider } from '../core/timed-items.ts';
 import type { Router } from '../core/router.ts';
 import type { Env } from '../env.ts';
-import type { Bill, Category, FinanceSummary, Settings, Transaction } from '../../shared/types.ts';
+import type { NudgeProvider } from '../core/nudges.ts';
+import type { Bill, BudgetStatus, Category, FinanceSummary, Forecast, Settings, Transaction } from '../../shared/types.ts';
 
 interface BillInput {
   payee: string;
@@ -200,3 +201,31 @@ export const provider: TimedItemProvider = {
     });
   },
 };
+
+// ---- v2 contract (CONTRACTS.md "FinanceApi v2"). Architect stubs; finance-builder implements. ----
+
+/** Finance nudges: subscription suggestions, price increases, renewals, budgets, low balance. */
+export const nudgeProvider: NudgeProvider = {
+  module: 'finance',
+  async listNudges() { return []; },
+};
+
+/** Day-by-day balance for the next `days` days, starting from today's balance of in-forecast accounts. */
+export async function buildForecast(env: Env, settings: Settings, days = 30): Promise<Forecast> {
+  const from = todayIn(settings.timezone);
+  const to = addDays(from, days - 1);
+  void env;
+  return { from, to, start_balance_minor: 0, accounts: [], days: [], lowest: { date: from, balance_minor: 0 }, end_balance_minor: 0, stale_accounts: [] };
+}
+
+/** Budget status for every budget in a month (YYYY-MM). */
+export async function budgetStatuses(env: Env, settings: Settings, month: string): Promise<BudgetStatus[]> {
+  void env; void settings; void month;
+  return [];
+}
+
+/** Best category for a payee: learned rule, then built-in keywords, then Other/Income. */
+export async function guessCategory(env: Env, payee: string, amountMinor: number): Promise<string> {
+  void env; void payee;
+  return amountMinor > 0 ? 'cat_income' : 'cat_other';
+}

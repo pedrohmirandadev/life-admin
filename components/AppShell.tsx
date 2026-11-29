@@ -8,16 +8,42 @@ import { todayIn } from '../lib/format';
 import type { Settings } from '../shared/types';
 import { AppContext, type AppApi, type ConfirmOptions } from './app-context';
 import { FormDialog, type FormSpec } from './FormDialog';
+import { Icon, type IconName } from './ui';
 
 const VAULT_LOCK_MS = 2 * 60 * 1000;
 
-const TABS = [
-  { href: '/', label: 'Home', icon: '⌂', match: (p: string) => p === '/' },
-  { href: '/money', label: 'Money', icon: '◎', match: (p: string) => p.startsWith('/money') },
-  { href: '/vault', label: 'Vault', icon: '▣', match: (p: string) => p.startsWith('/vault') },
-  { href: '/gifts', label: 'Gifts', icon: '✦', match: (p: string) => p.startsWith('/gifts') },
-  { href: '/more', label: 'More', icon: '≡', match: (p: string) => ['/more', '/reminders', '/calendar', '/settings'].some((x) => p.startsWith(x)) },
+interface NavItem { href: string; label: string; icon: IconName; color: string }
+
+/** Everything reachable from the sidebar (wide screens) and from Home/More (phone). */
+export const NAV_MAIN: NavItem[] = [
+  { href: '/', label: 'Home', icon: 'home', color: 'var(--blue)' },
+  { href: '/money', label: 'Money', icon: 'money', color: 'var(--green)' },
+  { href: '/house', label: 'House', icon: 'house', color: 'var(--orange)' },
+  { href: '/vault', label: 'Vault', icon: 'vault', color: 'var(--indigo)' },
+  { href: '/gifts', label: 'Gifts', icon: 'gift', color: 'var(--pink)' },
+  { href: '/reminders', label: 'Reminders', icon: 'bell', color: 'var(--red)' },
 ];
+export const NAV_EXTRA: NavItem[] = [
+  { href: '/calendar', label: 'Apple Calendar', icon: 'calendar', color: 'var(--gray)' },
+  { href: '/notifications', label: 'Notifications', icon: 'bell', color: 'var(--red)' },
+  { href: '/shortcuts', label: 'Siri & Shortcuts', icon: 'mic', color: 'var(--purple)' },
+  { href: '/settings', label: 'Settings', icon: 'gear', color: 'var(--gray)' },
+];
+
+/** Phone tab bar. "More" covers every section without a tab of its own. */
+const TABS: { href: string; label: string; icon: IconName }[] = [
+  { href: '/', label: 'Home', icon: 'home' },
+  { href: '/money', label: 'Money', icon: 'money' },
+  { href: '/house', label: 'House', icon: 'house' },
+  { href: '/vault', label: 'Vault', icon: 'vault' },
+  { href: '/more', label: 'More', icon: 'more' },
+];
+
+const isActive = (href: string, path: string): boolean => (href === '/' ? path === '/' : path === href || path.startsWith(`${href}/`));
+const tabActive = (href: string, path: string): boolean => {
+  if (href === '/more') return !TABS.some((t) => t.href !== '/more' && isActive(t.href, path));
+  return isActive(href, path);
+};
 
 type AuthState = 'loading' | 'out' | 'in' | 'error';
 
@@ -35,16 +61,19 @@ function Login({ onDone }: { onDone: () => void }) {
     }
   }
   return (
-    <form className="card login" onSubmit={submit}>
-      <h2>Welcome back</h2>
-      <p className="muted small">Your money, documents, reminders and gifts — in one private place.</p>
-      <label className="field">
-        <span>Password</span>
-        <input type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
-      </label>
-      {error && <p className="error">{error}</p>}
-      <button type="submit" className="full">Log in</button>
-    </form>
+    <div className="login">
+      <img src="/icons/icon-192.png" alt="" />
+      <h2>Life Admin</h2>
+      <p className="muted small">Your money, house plan, documents, reminders and gifts, in one private place.</p>
+      <form className="card" onSubmit={submit}>
+        <label className="field">
+          <span>Password</span>
+          <input type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
+        </label>
+        {error && <p className="error">{error}</p>}
+        <button type="submit" className="full">Log in</button>
+      </form>
+    </div>
   );
 }
 
@@ -165,13 +194,31 @@ export function AppShell({ children }: { children: ReactNode }) {
     <>
       <main>{body}</main>
       {auth === 'in' && (
-        <nav className="tabbar">
-          {TABS.map((t) => (
-            <Link key={t.href} href={t.href} className={t.match(pathname) ? 'active' : ''}>
-              <span className="ico" aria-hidden="true">{t.icon}</span>{t.label}
-            </Link>
-          ))}
-        </nav>
+        <>
+          <aside className="sidebar" aria-label="Sections">
+            <div className="brand"><img src="/icons/icon-192.png" alt="" />Life Admin</div>
+            {[NAV_MAIN, NAV_EXTRA].map((items, i) => (
+              <nav key={i}>
+                {items.map((n) => (
+                  <Link key={n.href} href={n.href} className={isActive(n.href, pathname) ? 'active' : ''} aria-current={isActive(n.href, pathname) ? 'page' : undefined}>
+                    <span className="sq" style={{ background: n.color }}><Icon name={n.icon} /></span>{n.label}
+                  </Link>
+                ))}
+              </nav>
+            ))}
+            <div className="sidebar-foot">
+              <span>{vaultKey ? 'Vault unlocked' : 'Vault locked'}</span>
+              <button className="ghost" onClick={() => void api?.logout()}>Log out</button>
+            </div>
+          </aside>
+          <nav className="tabbar" aria-label="Tabs">
+            {TABS.map((t) => (
+              <Link key={t.href} href={t.href} className={tabActive(t.href, pathname) ? 'active' : ''} aria-current={tabActive(t.href, pathname) ? 'page' : undefined}>
+                <Icon name={t.icon} />{t.label}
+              </Link>
+            ))}
+          </nav>
+        </>
       )}
       {toastMsg && <div className={`toast ${toastMsg.kind}`} role="status">{toastMsg.text}</div>}
       <dialog ref={dialogRef} onClose={closeDialog} onCancel={closeDialog}>

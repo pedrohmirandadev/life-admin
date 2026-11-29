@@ -13,8 +13,11 @@ ownership**, and **mocks for every cross-module call**.
 
 | Folder | Owner |
 |---|---|
-| `CONTRACTS.md`, `CLAUDE.md`, `shared/types.ts`, `worker/core/**`, `worker/index.ts`, `components/AppShell.tsx`, `components/ui.tsx` | architect |
-| `worker/modules/finance.ts`, `worker/modules/goals.ts`, `app/money/**`, `components/goal-form.tsx` | finance-builder |
+| `CONTRACTS.md`, `CLAUDE.md`, `shared/types.ts`, `worker/core/**`, `worker/index.ts`, `components/AppShell.tsx`, `components/ui.tsx`, `app/globals.css`, `app/page.tsx`, `app/layout.tsx`, `app/more/**`, `app/settings/**`, `migrations/0001-0002`, `wrangler.toml`, `package.json`, `scripts/dev.ts`, `scripts/api-server.ts`, `scripts/shims.ts` | architect |
+| `worker/modules/finance.ts`, `worker/modules/finance-*.ts`, `app/money/**` (except `app/money/goal/**`), `migrations/0003_finance.sql` | finance-builder |
+| `worker/modules/goals.ts`, `worker/modules/house.ts`, `worker/integrations/bcb.ts`, `app/house/**`, `app/money/goal/**` (to be moved), `components/goal-form.tsx`, `migrations/0004_house.sql` | house-builder (finance-builder agent with the house brief) |
+| `worker/integrations/push.ts`, `app/notifications/**`, `public/sw.js`, `scripts/vapid-keys.ts`, `migrations/0005_push.sql` | reminders-builder (push) |
+| `worker/integrations/shortcuts.ts`, `app/shortcuts/**`, `migrations/0006_shortcuts.sql` | shortcuts-builder (calendar-sync-builder agent with the Siri brief) |
 | `worker/modules/vault.ts`, `lib/vault-crypto.ts`, `app/vault/**` | vault-builder |
 | `worker/modules/reminders.ts`, `app/reminders/**` | reminders-builder |
 | `worker/modules/gifts.ts`, `app/gifts/**` | gifts-builder |

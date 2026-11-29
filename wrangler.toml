@@ -23,6 +23,14 @@ migrations_dir = "migrations"
 binding = "VAULT"
 bucket_name = "life-admin-vault"
 
+# Hourly job: send due push notifications; refresh the CDI rate once a day. Free plan includes Cron Triggers.
+[triggers]
+crons = ["5 * * * *"]
+
 # Secrets (never commit them):
 #   npx wrangler secret put APP_PASSWORD
 #   npx wrangler secret put SESSION_SECRET     (any random 32+ characters)
+#   Push notifications (keys from `node scripts/vapid-keys.ts`):
+#   npx wrangler secret put VAPID_PUBLIC_KEY
+#   npx wrangler secret put VAPID_PRIVATE_KEY
+#   npx wrangler secret put VAPID_SUBJECT      (e.g. mailto:you@example.com)

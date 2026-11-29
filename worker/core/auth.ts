@@ -3,6 +3,7 @@
 // this blocks CSRF.
 
 import { HttpError } from './http.ts';
+import { first, run, nowIso } from './db.ts';
 import type { Env } from '../env.ts';
 
 const COOKIE = 'la_s';
@@ -91,4 +92,17 @@ export async function sha256Hex(text: string): Promise<string> {
 
 export function randomToken(bytes = 32): string {
   return b64url(crypto.getRandomValues(new Uint8Array(bytes)));
+}
+
+/**
+ * Siri / Shortcuts: `Authorization: Bearer <key>`. Only the key's SHA-256 is stored; revoked keys fail.
+ * Returns the key id, or null. Accepted only on /api/siri/* (see worker/index.ts).
+ */
+export async function authenticateBearer(request: Request, env: Env): Promise<string | null> {
+  const m = /^Bearer\s+([A-Za-z0-9_-]{20,200})$/.exec((request.headers.get('authorization') || '').trim());
+  if (!m) return null;
+  const row = await first<{ id: string }>(env, 'SELECT id FROM api_tokens WHERE token_hash = ? AND revoked_at IS NULL', await sha256Hex(m[1]!));
+  if (!row) return null;
+  await run(env, 'UPDATE api_tokens SET last_used_at = ? WHERE id = ?', nowIso(), row.id);
+  return row.id;
 }

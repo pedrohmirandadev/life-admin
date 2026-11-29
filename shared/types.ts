@@ -51,20 +51,32 @@ export interface Transaction {
   payee: string | null;
   note: string | null;
   linked_ref: string | null;
+  account_id: string | null;
+  account?: string;
+  import_batch_id?: string | null;
 }
 
+/** A recurring bill, subscription or income (salary). amount_minor is always positive. */
 export interface Bill {
   id: string;
   payee: string;
   amount_minor: Minor;
   currency: string;
-  kind: 'bill' | 'subscription';
+  kind: 'bill' | 'subscription' | 'income';
   day_of_month: number;
+  /** 1 = monthly, 12 = yearly (month taken from start_date). */
+  interval_months: 1 | 12;
   start_date: ISODate;
   category_id: string;
   category?: string;
+  /** Paying/receiving account; null = main checking account. */
+  account_id: string | null;
   autopay: number;
   active: number;
+  /** normalizePayee() of how it appears on statements; used to match imports. */
+  match_pattern: string | null;
+  /** Next occurrence on or after today (computed by the API). */
+  next_date?: ISODate | null;
   updated_at: string;
 }
 
@@ -93,6 +105,12 @@ export interface Goal {
   deposit_day: number;
   where_kept: string | null;
   status: 'active' | 'reached' | 'paused';
+  /** 'cdi' = monthly_return is derived from the latest CDI rate (an estimate, never a promise). */
+  return_mode: 'fixed' | 'cdi';
+  /** Decimal share of CDI, '1' = 100% of CDI. Used when return_mode = 'cdi'. */
+  cdi_percent: string;
+  /** 'taxed' applies Brazilian income tax (IR) on returns; 'exempt' for LCI/LCA/poupança. */
+  tax_mode: 'taxed' | 'exempt';
   updated_at: string;
 }
 
@@ -117,6 +135,9 @@ export interface GoalPlan {
   this_month: { month: MonthKey; logged: boolean } | null;
   interest_minor: Minor;
   rows: GoalPlanRow[];
+  /** Monthly return actually used for this plan (decimal string) and where it came from. */
+  monthly_return_used?: string;
+  rate_source?: 'fixed' | 'cdi' | 'cdi_unavailable';
 }
 
 export interface GoalWithPlan extends Goal { plan: GoalPlan }
@@ -222,4 +243,255 @@ export interface GiftIdea {
   bought_at: ISODate | null;
   given_at: ISODate | null;
   expense_tx_id: string | null;
+}
+
+// =====================================================================================
+// v2 — accounts, import, budgets, forecast, nudges, house, rates, push, Shortcuts
+// =====================================================================================
+
+// ---- accounts
+export type AccountType = 'checking' | 'savings' | 'credit' | 'cash' | 'investment' | 'other';
+
+export interface Account {
+  id: string;
+  name: string;
+  type: AccountType;
+  institution: string | null;
+  currency: string;
+  /** Known balance on anchor_date (credit cards: negative = owed). */
+  anchor_balance_minor: Minor;
+  anchor_date: ISODate | null;
+  /** anchor + transactions dated after anchor_date (computed by the API). */
+  balance_minor: Minor;
+  card_closing_day: number | null;
+  card_due_day: number | null;
+  in_forecast: number;
+  archived: number;
+  updated_at: string;
+}
+
+// ---- import (Nubank CSV + any bank's OFX)
+export type ImportSource = 'nubank_account_csv' | 'nubank_card_csv' | 'ofx';
+
+export interface ImportRow {
+  line: number;
+  date: ISODate | null;
+  /** Signed: expenses negative, income positive (card purchases negative too). */
+  amount_minor: Minor | null;
+  payee: string | null;
+  category_id: string | null;
+  import_ref: string | null;
+  status: 'new' | 'duplicate' | 'error';
+  error?: string;
+}
+
+export interface ImportPreview {
+  source: ImportSource;
+  account_id: string;
+  file_name: string | null;
+  rows: ImportRow[];
+  counts: { new: number; duplicate: number; error: number };
+  /** Statement balance when the file carries one (OFX LEDGERBAL). */
+  balance: { amount_minor: Minor; date: ISODate } | null;
+}
+
+export interface ImportBatch {
+  id: string;
+  account_id: string;
+  source: ImportSource;
+  file_name: string | null;
+  rows_new: number;
+  rows_duplicate: number;
+  rows_error: number;
+  created_at: string;
+  undone_at: string | null;
+}
+
+// ---- budgets
+export interface Budget {
+  id: string;
+  category_id: string;
+  category?: string;
+  limit_minor: Minor;
+  rollover: number;
+  start_month: MonthKey;
+  updated_at: string;
+}
+
+export interface BudgetStatus {
+  budget_id: string;
+  category_id: string;
+  category: string;
+  month: MonthKey;
+  limit_minor: Minor;
+  /** Carried from earlier months when rollover is on (negative = overspent before). */
+  carried_minor: Minor;
+  /** limit + carried. */
+  available_minor: Minor;
+  /** Positive amount spent this month in the category. */
+  spent_minor: Minor;
+  remaining_minor: Minor;
+  status: 'ok' | 'near' | 'over';
+}
+
+// ---- 30-day forecast
+export type ForecastEventKind = 'income' | 'bill' | 'subscription' | 'card_bill' | 'goal_deposit';
+
+export interface ForecastEvent {
+  date: ISODate;
+  label: string;
+  /** Signed: money in positive, money out negative. */
+  amount_minor: Minor;
+  kind: ForecastEventKind;
+  ref: string | null;
+}
+
+export interface ForecastDay {
+  date: ISODate;
+  /** End-of-day balance. */
+  balance_minor: Minor;
+  events: ForecastEvent[];
+}
+
+export interface Forecast {
+  from: ISODate;
+  to: ISODate;
+  start_balance_minor: Minor;
+  accounts: { id: string; name: string; balance_minor: Minor; anchor_date: ISODate | null }[];
+  days: ForecastDay[];
+  lowest: { date: ISODate; balance_minor: Minor };
+  end_balance_minor: Minor;
+  /** Names of forecast accounts whose balance is older than 7 days (or never set). */
+  stale_accounts: string[];
+}
+
+// ---- nudges (computed by modules, shown on Home and sent as push)
+export interface NudgeAction {
+  label: string;
+  /** Called by the app with the session cookie. */
+  method: 'POST' | 'PUT' | 'DELETE';
+  path: string;
+  body?: Record<string, unknown>;
+  /** Also dismiss the nudge after the call succeeds. */
+  dismisses: boolean;
+  style?: 'primary' | 'secondary' | 'danger';
+}
+
+export type NudgeKind =
+  | 'subscription_suggest' | 'price_increase' | 'renewal_soon'
+  | 'budget_near' | 'budget_over' | 'low_balance' | 'stale_balance'
+  | 'fgts_update' | 'goal_behind' | 'other';
+
+export interface Nudge {
+  /** Deterministic, e.g. "finance:price_increase:<billId>:<newAmount>"; dismissing it sticks. */
+  id: string;
+  module: string;
+  kind: NudgeKind;
+  severity: 'info' | 'warn' | 'bad';
+  title: string;
+  body: string | null;
+  /** Worth a push notification (sent once per id). */
+  push: boolean;
+  actions: NudgeAction[];
+}
+
+// ---- house plan & simulator
+export interface HousePlan {
+  price_minor: Minor | null;
+  purchase_month: MonthKey | null;
+  goal_id: string | null;
+  fgts_balance_minor: Minor;
+  fgts_balance_date: ISODate | null;
+  fgts_monthly_minor: Minor;
+  use_fgts: number;
+  /** Effective yearly loan rate, decimal string ('0.115' = 11.5% a year). */
+  loan_rate_year: string;
+  loan_years: number;
+  amortization: 'sac' | 'price';
+  gross_income_minor: Minor | null;
+  /** ITBI + registry etc. as a share of price ('0.05'). */
+  closing_costs_rate: string;
+  /** Banks cap the first installment at this share of gross income ('0.3'). */
+  max_income_share: string;
+  /** Minimum down payment share ('0.2'). */
+  min_down_share: string;
+  updated_at: string | null;
+}
+
+export interface LoanSummary {
+  first_installment_minor: Minor;
+  last_installment_minor: Minor;
+  total_interest_minor: Minor;
+  total_paid_minor: Minor;
+}
+
+export interface HouseSimulation {
+  purchase_month: MonthKey;
+  price_minor: Minor;
+  fund_at_purchase_minor: Minor;
+  fgts_at_purchase_minor: Minor;
+  closing_costs_minor: Minor;
+  /** fund + FGTS (if used) − closing costs, capped at the price. */
+  down_payment_minor: Minor;
+  down_share: number;
+  loan_minor: Minor;
+  months: number;
+  sac: LoanSummary;
+  price: LoanSummary;
+  /** First installment of the chosen system / gross income; null without income. */
+  income_share: number | null;
+  ok: boolean;
+  /** Plain-language reasons it doesn't work yet, e.g. "Down payment is 14%; banks ask for 20%". */
+  problems: string[];
+  /** Highest price that passes both the down-payment and income rules in that month (null without income). */
+  max_price_minor: Minor | null;
+}
+
+export interface HouseScenario {
+  purchase_month: MonthKey;
+  down_payment_minor: Minor;
+  max_price_minor: Minor | null;
+  first_installment_minor: Minor | null;
+}
+
+// ---- market rates (Banco Central do Brasil, public SGS API)
+export interface RateInfo {
+  key: 'cdi_annual' | 'selic_annual';
+  /** Decimal string, '0.149' = 14.9% a year. */
+  value: string;
+  date: ISODate;
+  source: string;
+  fetched_at: string;
+}
+
+// ---- push notifications
+export interface PushDevice {
+  id: string;
+  label: string | null;
+  created_at: string;
+  last_ok_at: string | null;
+  failures: number;
+}
+
+export interface PushStatus {
+  /** VAPID keys are set on the server. */
+  configured: boolean;
+  public_key: string | null;
+  devices: PushDevice[];
+}
+
+// ---- Siri / Shortcuts
+export interface ApiToken {
+  id: string;
+  name: string;
+  created_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+}
+
+/** What every /api/siri/* call returns; `speech` is what Siri reads out. */
+export interface ShortcutReply {
+  ok: boolean;
+  speech: string;
+  data?: Record<string, unknown>;
 }

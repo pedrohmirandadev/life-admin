@@ -7,7 +7,7 @@ import { readFile } from 'node:fs/promises';
 import { existsSync, mkdirSync, statSync } from 'node:fs';
 import { join, dirname, extname, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { handle } from '../worker/index.ts';
+import { handle, runScheduled } from '../worker/index.ts';
 import { createD1, applyMigrations, createR2, loadDevVars } from './shims.ts';
 import type { Env } from '../worker/env.ts';
 
@@ -24,7 +24,13 @@ const env: Env = {
   APP_PASSWORD: vars.APP_PASSWORD,
   SESSION_SECRET: vars.SESSION_SECRET,
   DEV_ALLOWED_ORIGIN: vars.DEV_ALLOWED_ORIGIN ?? 'http://localhost:3000',
+  VAPID_PUBLIC_KEY: vars.VAPID_PUBLIC_KEY,
+  VAPID_PRIVATE_KEY: vars.VAPID_PRIVATE_KEY,
+  VAPID_SUBJECT: vars.VAPID_SUBJECT,
 };
+
+// Locally there is no Cron Trigger: run the hourly job (rates + notifications) on a timer.
+setInterval(() => { runScheduled(env).catch(() => console.error('Hourly job failed')); }, 60 * 60 * 1000).unref();
 
 const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',

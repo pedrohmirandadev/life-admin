@@ -8,7 +8,7 @@ import { monthlyOnDay } from '../core/recurrence.ts';
 import { makeItem, nineAm, type TimedItemProvider } from '../core/timed-items.ts';
 import type { Router } from '../core/router.ts';
 import type { Env } from '../env.ts';
-import type { Goal, GoalPlan, GoalPlanRow, GoalWithPlan, Settings, TimedItem } from '../../shared/types.ts';
+import type { ForecastEvent, Goal, GoalPlan, GoalPlanRow, GoalWithPlan, Settings, TimedItem } from '../../shared/types.ts';
 
 const MAX_MONTHS = 600;
 
@@ -175,3 +175,26 @@ export const provider: TimedItemProvider = {
     return items;
   },
 };
+
+/**
+ * GoalsApi.upcomingGoalDeposits (CONTRACTS v2): planned deposits of active goals dated within [from, to],
+ * for the cash forecast. Months already logged are skipped; the amount is "needed per month from now".
+ */
+export async function upcomingGoalDeposits(env: Env, settings: Settings, from: string, to: string): Promise<ForecastEvent[]> {
+  const goals = await all<Goal>(env, "SELECT * FROM savings_goals WHERE status = 'active'");
+  const out: ForecastEvent[] = [];
+  for (const goal of goals) {
+    const contributions = await all<Contribution>(env, 'SELECT month, amount_minor FROM goal_contributions WHERE goal_id = ?', goal.id);
+    const logged = new Set(contributions.map((c) => c.month));
+    const plan = computePlan(goal, contributions, todayIn(settings.timezone).slice(0, 7));
+    if (plan.needed_per_month_from_now_minor <= 0) continue;
+    for (let month = from.slice(0, 7); month <= to.slice(0, 7); month = addMonthsToKey(month, 1)) {
+      if (month < goal.start_month || month > goal.target_month || logged.has(month)) continue;
+      const [y, m] = month.split('-').map(Number) as [number, number];
+      const date = `${month}-${String(Math.min(goal.deposit_day, daysInMonth(y, m))).padStart(2, '0')}`;
+      if (date < from || date > to) continue;
+      out.push({ date, label: `Save for ${goal.name}`, amount_minor: -plan.needed_per_month_from_now_minor, kind: 'goal_deposit', ref: goal.id });
+    }
+  }
+  return out;
+}

@@ -1,27 +1,22 @@
 'use client';
 
-import Link from 'next/link';
 import { useApp } from '../../components/app-context';
-import { PageHeader } from '../../components/ui';
+import { NAV_EXTRA, NAV_MAIN } from '../../components/AppShell';
+import { Group, PageHeader, Row } from '../../components/ui';
 
-const LINKS = [
-  { href: '/reminders', title: 'Reminders', sub: 'Your own reminders and everything coming up' },
-  { href: '/calendar', title: 'Apple Calendar', sub: 'Show bills, expiries, birthdays and deposits in Calendar' },
-  { href: '/settings', title: 'Settings', sub: 'Currency, income, time zone, privacy' },
-];
+const ON_TABS = new Set(['/', '/money', '/house', '/vault']);
 
 export default function MorePage() {
   const { logout } = useApp();
   return (
     <>
       <PageHeader title="More" />
-      <div className="card">
-        <ul className="list">
-          {LINKS.map((l) => (
-            <li key={l.href}><Link className="item" href={l.href}><div className="title">{l.title}</div><div className="sub">{l.sub}</div></Link></li>
-          ))}
-        </ul>
-      </div>
+      <Group>
+        {NAV_MAIN.filter((n) => !ON_TABS.has(n.href)).map((n) => <Row key={n.href} href={n.href} icon={n.icon} color={n.color} title={n.label} />)}
+      </Group>
+      <Group>
+        {NAV_EXTRA.map((n) => <Row key={n.href} href={n.href} icon={n.icon} color={n.color} title={n.label} />)}
+      </Group>
       <button className="secondary full" onClick={() => void logout()}>Log out</button>
     </>
   );
