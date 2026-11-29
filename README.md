@@ -69,8 +69,13 @@ In the app: **More → Apple Calendar → Create link → Subscribe on this iPho
 **More → Notifications → Turn on notifications** (only works from the Home Screen app), and
 **More → Siri & Shortcuts → Create key**, then follow the steps shown to build each Shortcut.
 
-Optional auto-deploy: push to a private GitHub repo and add the repo secrets `CLOUDFLARE_API_TOKEN`
-and `CLOUDFLARE_ACCOUNT_ID`. `.github/workflows/deploy.yml` then checks and deploys on every push to `main`.
+**Automatic deploys:** `.github/workflows/deploy.yml` runs the type-check, tests and a production build on every
+push and pull request, and on every push to `main` it applies new D1 migrations and deploys. One-time setup on GitHub
+(repo → Settings → Secrets and variables → Actions → New repository secret):
+- `CLOUDFLARE_API_TOKEN`: Cloudflare dashboard → My Profile → API Tokens → Create Token → template
+  **Edit Cloudflare Workers**, then add the permission **Account · D1 · Edit**.
+- `CLOUDFLARE_ACCOUNT_ID`: Cloudflare dashboard → Workers & Pages (shown on the right).
+The secrets `APP_PASSWORD`, `SESSION_SECRET` and the VAPID keys stay in Cloudflare (`wrangler secret put`), not in GitHub.
 
 ## Free-tier fit
 Workers 100k requests/day · D1 500 MB · R2 10 GB · Cron Triggers included (one hourly job). Apple delivers web push for free;
