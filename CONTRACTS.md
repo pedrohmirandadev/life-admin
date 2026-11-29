@@ -98,6 +98,16 @@ CalendarSyncState { timedItemId, externalUid, etag?, contentHash, lastSyncedAt: 
 FeedToken         { id, tokenHash, createdAt, revokedAt? }
 ```
 
+## v2.1 amendments (architect, after QA)
+- Goals (CDI mode): the IR bracket uses the goal's full length (average holding = months from start_month to
+  target_month / 2), so it's constant for the life of a goal. Status 'behind' only when the gap is worse than
+  −10% of plan_deposit_minor (both modes); goal_behind nudge uses the same rule.
+- `/api/siri/*` with a missing/revoked key returns 401 with a ShortcutReply body `{ok:false, speech, error}`.
+- `lib/money.ts parseMoney`: thousands separators must all be the same character, different from the decimal
+  mark; a lone leading "0" group is rejected ("0,500", "1.234,567", "1,234,56" → error).
+- Push: `push_log` gains status/attempts/payload/due_at (0005_push.sql); failed sends are retried hourly for 24 h;
+  at most 40 push requests per run.
+
 ## Contract change log
 - v0 — initial draft shipped with the agent kit.
 - v0.1 — added SavingsGoal, GoalContribution, goal_deposit / goal_checkin TimedItems.
@@ -235,6 +245,17 @@ Endpoints:
 - UI `app/shortcuts/page.tsx`: create/revoke keys, then step-by-step instructions per action for the Shortcuts
   app ("Get Contents of URL", method, header `Authorization: Bearer …`, JSON body, "Speak Text").
 
+## v2.1 amendments (architect, after QA)
+- Goals (CDI mode): the IR bracket uses the goal's full length (average holding = months from start_month to
+  target_month / 2), so it's constant for the life of a goal. Status 'behind' only when the gap is worse than
+  −10% of plan_deposit_minor (both modes); goal_behind nudge uses the same rule.
+- `/api/siri/*` with a missing/revoked key returns 401 with a ShortcutReply body `{ok:false, speech, error}`.
+- `lib/money.ts parseMoney`: thousands separators must all be the same character, different from the decimal
+  mark; a lone leading "0" group is rejected ("0,500", "1.234,567", "1,234,56" → error).
+- Push: `push_log` gains status/attempts/payload/due_at (0005_push.sql); failed sends are retried hourly for 24 h;
+  at most 40 push requests per run.
+
 ## Contract change log
 - v2 — accounts, import, budgets, recurring income, forecast, nudges, house plan, rates, push, Shortcuts keys,
   hourly Cron job; GoalPlan gains `monthly_return_used`, `rate_source`.
+- v2.1 — QA amendments above.

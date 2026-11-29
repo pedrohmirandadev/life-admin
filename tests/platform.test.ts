@@ -83,7 +83,10 @@ test('siri: /api/siri needs a live bearer key; cookies alone are not enough', as
   assert.equal(ok.status, 404);
   const used = await env.DB.prepare("SELECT last_used_at FROM api_tokens WHERE id = 't1'").bind().first<{ last_used_at: string | null }>();
   assert.ok(used?.last_used_at);
-  assert.equal((await call('GET', '/api/siri/does-not-exist')).status, 401);
+  const noKey = await call('GET', '/api/siri/does-not-exist');
+  assert.equal(noKey.status, 401);
+  assert.equal(noKey.data.ok, false);
+  assert.match(noKey.data.speech, /key/);
   assert.equal((await call('GET', '/api/siri/x', undefined, { cookie: '', authorization: 'Bearer wrong-token-wrong-token-123' })).status, 401);
   await env.DB.prepare("UPDATE api_tokens SET revoked_at = 'now' WHERE id = 't1'").bind().run();
   assert.equal((await call('GET', '/api/siri/x', undefined, { cookie: '', authorization: `Bearer ${token}` })).status, 401);

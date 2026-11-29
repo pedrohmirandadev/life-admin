@@ -18,6 +18,17 @@ test('money input: both Brazilian and US styles, ambiguity rejected', () => {
   assert.throws(() => parseMoney('1.23.4'));
   assert.throws(() => parseMoney('abc'));
   assert.throws(() => parseMoney(''));
+  // Ambiguous groupings are rejected, never guessed.
+  assert.throws(() => parseMoney('1.234,567'));
+  assert.throws(() => parseMoney('0,500'));
+  assert.throws(() => parseMoney('0.999'));
+  assert.throws(() => parseMoney('1,234,56'));
+  assert.throws(() => parseMoney('1.234.56'));
+  assert.throws(() => parseMoney('1.234,567.89'));
+  assert.equal(parseMoney('1.234.567,89'), 123_456_789);
+  assert.equal(parseMoney('1,234,567.89'), 123_456_789);
+  assert.equal(parseMoney('0,50'), 50);
+  assert.equal(parseMoney('1.234'), 123_400);
   assert.equal(formatMoney(287_443, 'BRL', 'pt-BR').replace(/\s/g, ' '), 'R$ 2.874,43');
 });
 

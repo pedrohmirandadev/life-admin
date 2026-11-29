@@ -117,7 +117,9 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   // Siri / Shortcuts: a revocable bearer key opens /api/siri/* and nothing else.
   if (url.pathname.startsWith('/api/siri/')) {
     if (!(await authenticateBearer(request, env))) {
-      throw new HttpError(401, 'Missing or revoked Shortcuts key. Create a new one in Life Admin → Siri & Shortcuts.');
+      // A ShortcutReply, so Siri still says something useful.
+      const msg = 'Your Shortcuts key is missing or revoked. Create a new one in Life Admin, Siri and Shortcuts.';
+      return json({ ok: false, speech: msg, error: msg }, 401);
     }
     return dispatch(request, env, url);
   }
