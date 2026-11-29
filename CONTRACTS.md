@@ -100,8 +100,12 @@ FeedToken         { id, tokenHash, createdAt, revokedAt? }
 
 ## v2.1 amendments (architect, after QA)
 - Goals (CDI mode): the IR bracket uses the goal's full length (average holding = months from start_month to
-  target_month / 2), so it's constant for the life of a goal. Status 'behind' only when the gap is worse than
-  −10% of plan_deposit_minor (both modes); goal_behind nudge uses the same rule.
+  target_month / 2), so it's constant for the life of a goal.
+- Goal status (both modes): for the status only, a logged deposit of at least 90% of plan_deposit_minor counts as
+  on plan (gap_minor stays the raw difference; "needed per month from now" always re-plans). After the deadline
+  (months_remaining = 0) a goal more than max(R$ 1, 1% of plan deposit) short of its target is 'behind'.
+  goal_behind uses the same status. Known limitation: on long goals a large CDI move can still flip a plan-follower
+  to 'behind' because today's rate is applied to past months (storing the rate per logged month would fix it).
 - `/api/siri/*` with a missing/revoked key returns 401 with a ShortcutReply body `{ok:false, speech, error}`.
 - `lib/money.ts parseMoney`: thousands separators must all be the same character, different from the decimal
   mark; a lone leading "0" group is rejected ("0,500", "1.234,567", "1,234,56" → error).
@@ -247,8 +251,12 @@ Endpoints:
 
 ## v2.1 amendments (architect, after QA)
 - Goals (CDI mode): the IR bracket uses the goal's full length (average holding = months from start_month to
-  target_month / 2), so it's constant for the life of a goal. Status 'behind' only when the gap is worse than
-  −10% of plan_deposit_minor (both modes); goal_behind nudge uses the same rule.
+  target_month / 2), so it's constant for the life of a goal.
+- Goal status (both modes): for the status only, a logged deposit of at least 90% of plan_deposit_minor counts as
+  on plan (gap_minor stays the raw difference; "needed per month from now" always re-plans). After the deadline
+  (months_remaining = 0) a goal more than max(R$ 1, 1% of plan deposit) short of its target is 'behind'.
+  goal_behind uses the same status. Known limitation: on long goals a large CDI move can still flip a plan-follower
+  to 'behind' because today's rate is applied to past months (storing the rate per logged month would fix it).
 - `/api/siri/*` with a missing/revoked key returns 401 with a ShortcutReply body `{ok:false, speech, error}`.
 - `lib/money.ts parseMoney`: thousands separators must all be the same character, different from the decimal
   mark; a lone leading "0" group is rejected ("0,500", "1.234,567", "1,234,56" → error).
