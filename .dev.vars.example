@@ -1,0 +1,3 @@
+# Copy to .dev.vars for local runs (npm run dev / npm run api). Never commit .dev.vars.
+APP_PASSWORD="choose-a-long-password"
+SESSION_SECRET="paste-a-random-string-of-at-least-32-characters"

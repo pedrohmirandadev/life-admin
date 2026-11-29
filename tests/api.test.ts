@@ -1,0 +1,190 @@
+// End-to-end API tests: the real Worker handler on an in-memory SQLite D1 and memory R2.
+import { test, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { handle } from '../worker/index.ts';
+import { createD1, applyMigrations, createR2 } from '../scripts/shims.ts';
+import { buildIcs, foldLine, escapeText } from '../worker/integrations/calendar.ts';
+import type { Env } from '../worker/env.ts';
+
+const ORIGIN = 'https://life.example.workers.dev';
+let env: Env;
+let cookie = '';
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Json = any;
+
+async function call(method: string, path: string, body?: object | Uint8Array, { headers = {} }: { headers?: Record<string, string> } = {}): Promise<{ status: number; data: Json; res: Response }> {
+  const init: RequestInit & { headers: Record<string, string> } = { method, headers: { origin: ORIGIN, cookie, ...headers } };
+  if (body !== undefined) {
+    if (body instanceof Uint8Array) {
+      init.body = body as Uint8Array<ArrayBuffer>;
+      init.headers['content-type'] = 'application/octet-stream';
+    } else {
+      init.body = JSON.stringify(body);
+      init.headers['content-type'] = 'application/json';
+    }
+  }
+  const res = await handle(new Request(ORIGIN + path, init), env);
+  const data: Json = (res.headers.get('content-type') || '').includes('json') ? await res.json() : null;
+  return { status: res.status, data, res };
+}
+
+async function callRaw(method: string, path: string): Promise<Response> {
+  return handle(new Request(ORIGIN + path, { method, headers: { origin: ORIGIN, cookie } }), env);
+}
+
+before(async () => {
+  const DB = createD1();
+  applyMigrations(DB);
+  env = { DB, VAULT: createR2(), APP_PASSWORD: 'correct horse battery', SESSION_SECRET: 'x'.repeat(40) };
+});
+
+test('auth: API is closed until login; wrong password rejected; cookie is HttpOnly+Secure', async () => {
+  assert.equal((await call('GET', '/api/goals')).status, 401);
+  assert.equal((await call('POST', '/api/login', { password: 'nope' })).status, 401);
+  const ok = await call('POST', '/api/login', { password: 'correct horse battery' });
+  assert.equal(ok.status, 200);
+  const sc = ok.res.headers.get('set-cookie') ?? '';
+  assert.match(sc, /HttpOnly/);
+  assert.match(sc, /Secure/);
+  assert.match(sc, /SameSite=Strict/);
+  cookie = sc.split(';')[0];
+  assert.equal((await call('GET', '/api/session')).data.authenticated, true);
+});
+
+test('auth: cross-site writes and tampered cookies are blocked', async () => {
+  const res = await call('POST', '/api/reminders', { title: 'x', date: '2027-01-01' }, { headers: { origin: 'https://evil.example' } });
+  assert.equal(res.status, 403);
+  const saved = cookie;
+  cookie = saved.slice(0, -2) + 'AA';
+  assert.equal((await call('GET', '/api/goals')).status, 401);
+  cookie = saved;
+});
+
+test('goals: house fund plan matches the spreadsheet and re-plans after deposits', async () => {
+  const created = await call('POST', '/api/goals', {
+    name: 'House fund', target_minor: 10_000_000, start_minor: 5_500_000,
+    start_month: '2026-12', target_month: '2027-12', monthly_return: '0.0075', deposit_day: 5, where_kept: 'Nubank CDB',
+  });
+  assert.equal(created.status, 201);
+  const g = created.data.goal;
+  assert.equal(g.plan.months, 13);
+  assert.equal(g.plan.plan_deposit_minor, 287_443);
+  assert.equal(g.plan.rows.at(-1).plan_balance_minor, 10_000_005); // rounding up to the cent overshoots by cents only
+  assert.equal(g.plan.status, 'not_started');
+
+  // Save less than planned in December → behind, and the monthly target goes up.
+  const after = await call('PUT', `/api/goals/${g.id}/contributions/2026-12`, { amount_minor: 200_000 });
+  assert.equal(after.status, 200);
+  const p = after.data.goal.plan;
+  assert.equal(p.status, 'behind');
+  assert.equal(p.months_remaining, 12);
+  assert.ok(p.needed_per_month_from_now_minor > 287_443);
+  assert.equal(p.balance_now_minor, Math.round((5_500_000 + 200_000) * 1.0075));
+
+  // Out-of-range month and float amounts are rejected.
+  assert.equal((await call('PUT', `/api/goals/${g.id}/contributions/2028-01`, { amount_minor: 1 })).status, 400);
+  assert.equal((await call('PUT', `/api/goals/${g.id}/contributions/2027-01`, { amount_minor: 10.5 })).status, 400);
+});
+
+test('finance: transactions, summary and bills', async () => {
+  const cats = (await call('GET', '/api/categories')).data.categories;
+  assert.ok(cats.find((c: Json) => c.name === 'Gifts'));
+  assert.equal((await call('POST', '/api/transactions', { date: '2026-12-02', amount_minor: 600_000, category_id: 'cat_income', payee: 'Salary' })).status, 201);
+  assert.equal((await call('POST', '/api/transactions', { date: '2026-12-03', amount_minor: -15_990, category_id: 'cat_groceries' })).status, 201);
+  const s = (await call('GET', '/api/finance/summary?month=2026-12')).data;
+  assert.equal(s.income_minor, 600_000);
+  assert.equal(s.expenses_minor, -15_990);
+  const bill = await call('POST', '/api/bills', { payee: 'Netflix', amount_minor: 5_590, kind: 'subscription', day_of_month: 31, start_date: '2026-12-01' });
+  assert.equal(bill.status, 201);
+  assert.equal((await call('POST', '/api/bills', { payee: 'X', amount_minor: 0, kind: 'bill', day_of_month: 3 })).status, 400);
+});
+
+test('gifts: quick capture, occasions, bought → one expense only', async () => {
+  const need = await call('POST', '/api/gifts/ideas', { text: 'Ana: blue scarf' });
+  assert.equal(need.status, 409);
+  assert.equal(need.data.needs_person, true);
+  const made = await call('POST', '/api/gifts/ideas', { text: 'Ana: blue scarf', create_person: true, est_minor: 12_000 });
+  assert.equal(made.status, 201);
+  const idea = made.data.idea;
+  const people = (await call('GET', '/api/people')).data.people;
+  const ana = people.find((p: Json) => p.name === 'Ana');
+  assert.ok(ana);
+  assert.equal((await call('POST', `/api/people/${ana.id}/occasions`, { type: 'birthday', month: 2, day: 29, year: 1996 })).status, 201);
+  assert.equal((await call('POST', `/api/people/${ana.id}/occasions`, { type: 'birthday', month: 2, day: 30 })).status, 400);
+
+  const b1 = await call('PUT', `/api/gifts/ideas/${idea.id}`, { status: 'bought', record_expense: true, paid_minor: 11_500 });
+  const b2 = await call('PUT', `/api/gifts/ideas/${idea.id}`, { status: 'bought', record_expense: true, paid_minor: 11_500 });
+  assert.equal(b1.data.idea.expense_tx_id, b2.data.idea.expense_tx_id);
+  const tx = (await call('GET', '/api/transactions?month=' + b1.data.idea.bought_at.slice(0, 7))).data.transactions
+    .filter((t: Json) => t.linked_ref === `gifts:${idea.id}`);
+  assert.equal(tx.length, 1);
+  assert.equal(tx[0].amount_minor, -11_500);
+
+  await call('PUT', `/api/gifts/ideas/${idea.id}`, { status: 'given' });
+  const again = await call('POST', '/api/gifts/ideas', { person_id: ana.id, text: 'a blue scarf again' });
+  assert.match(again.data.warning, /already gave/);
+});
+
+test('vault: only ciphertext is stored; file round-trips; expiry shows in agenda', async () => {
+  const setup = await call('PUT', '/api/vault/setup', { salt: 'c2FsdHNhbHRzYWx0c2FsdA==', iterations: 600000, check_iv: 'aXZpdml2aXZpdml2', check_ct: 'Y2lwaGVydGV4dA==' });
+  assert.equal(setup.status, 200);
+  const doc = await call('POST', '/api/vault/docs', {
+    type: 'passport', expiry_date: '2027-05-10', enc_meta: 'ZW5jcnlwdGVk', enc_meta_iv: 'aXZpdml2aXZpdml2',
+    wrapped_key: 'd3JhcHBlZA==', wrapped_key_iv: 'aXZpdml2aXZpdml2', file_iv: 'aXZpdml2aXZpdml2',
+  });
+  assert.equal(doc.status, 201);
+  const id = doc.data.doc.id;
+  const bytes = new Uint8Array([1, 2, 3, 250, 251]);
+  assert.equal((await call('PUT', `/api/vault/docs/${id}/file`, bytes)).status, 200);
+  const res = await callRaw('GET', `/api/vault/docs/${id}/file`);
+  assert.deepEqual(new Uint8Array(await res.arrayBuffer()), bytes);
+  assert.equal((await call('POST', '/api/vault/docs', { type: 'passport', enc_meta: 'not base64!', enc_meta_iv: 'a', wrapped_key: 'a', wrapped_key_iv: 'a' })).status, 400);
+  // Passphrase can't be replaced once documents exist.
+  assert.equal((await call('PUT', '/api/vault/setup', { salt: 'AAAA', iterations: 600000, check_iv: 'AAAA', check_ct: 'AAAA' })).status, 409);
+
+  const agenda = (await call('GET', '/api/agenda?from=2026-11-01&days=200')).data.items;
+  const kinds = agenda.filter((i: Json) => i.module === 'vault').map((i: Json) => `${i.kind}@${i.date}`);
+  assert.deepEqual(kinds, ['doc_renewal_start@2026-11-11', 'doc_expiry@2027-05-10']);
+  for (const i of agenda as Json[]) assert.doesNotMatch(i.title, /ZW5j|encrypted/);
+});
+
+test('agenda + calendar feed: every module appears; feed needs a valid token', async () => {
+  await call('POST', '/api/reminders', { title: 'Renew car insurance', date: '2027-01-20', time: '09:30', repeat: 'yearly', alert_days_before: 1 });
+  const agenda = (await call('GET', '/api/agenda?from=2026-12-01&days=200')).data.items;
+  const modules = new Set(agenda.map((i: Json) => i.module));
+  for (const m of ['finance', 'vault', 'reminders', 'gifts']) assert.ok(modules.has(m), `missing ${m}`);
+  assert.ok(agenda.find((i: Json) => i.kind === 'goal_deposit' && i.date === '2026-12-05'));
+  assert.ok(agenda.find((i: Json) => i.kind === 'subscription_renewal' && i.date === '2027-02-28'));
+  assert.ok(agenda.find((i: Json) => i.kind === 'occasion' && i.date === '2027-02-28'));
+
+  assert.equal((await callRaw('GET', '/calendar/not-a-real-token-1234567890.ics')).status, 404);
+  const t = await call('POST', '/api/calendar/token');
+  assert.equal(t.status, 201);
+  const path = new URL(t.data.url).pathname;
+  const feed = await handle(new Request(ORIGIN + path), env);
+  assert.equal(feed.status, 200);
+  assert.match(feed.headers.get('content-type') ?? '', /text\/calendar/);
+  const ics = await feed.text();
+  assert.ok(ics.startsWith('BEGIN:VCALENDAR\r\n'));
+  assert.ok(ics.endsWith('END:VCALENDAR\r\n'));
+  assert.ok(!/[^\r]\n/.test(ics), 'all line breaks must be CRLF');
+  assert.match(ics, /UID:finance:[0-9a-f-]+:goal_deposit@lifeadmin/);
+  assert.match(ics, /RRULE:FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=-1/);
+  assert.match(ics, /DTSTART;TZID=America\/Sao_Paulo:20270120T093000/);
+  assert.match(ics, /BEGIN:VTIMEZONE\r\nTZID:America\/Sao_Paulo/);
+  assert.doesNotMatch(ics, /5590|55\.90/, 'privacy mode hides amounts');
+
+  // Rotating the link revokes the old one.
+  await call('POST', '/api/calendar/token');
+  assert.equal((await handle(new Request(ORIGIN + path), env)).status, 404);
+});
+
+test('ics helpers: escaping, folding, all-day DTEND is the next day', () => {
+  assert.equal(escapeText('a,b;c\\d\ne'), 'a\\,b\\;c\\\\d\\ne');
+  const long = 'SUMMARY:' + 'é'.repeat(80);
+  for (const line of foldLine(long).split('\r\n')) assert.ok(new TextEncoder().encode(line).length <= 75);
+  const ics = buildIcs([{ id: 'x:1:y', module: 'finance', title: 'T', allDay: true, date: '2027-12-31', alertsMinutesBefore: [-540], tz: 'UTC' }], { now: new Date('2026-01-01T00:00:00Z') });
+  assert.match(ics, /DTSTART;VALUE=DATE:20271231\r\nDTEND;VALUE=DATE:20280101/);
+  assert.match(ics, /TRIGGER:PT540M/);
+  assert.match(ics, /DTSTAMP:20260101T000000Z/);
+});

@@ -1,0 +1,10 @@
+node_modules/
+.dev.vars
+.local/
+.wrangler/
+.next/
+out/
+next-env.d.ts
+*.tsbuildinfo
+.DS_Store
+.superpowers/

@@ -1,0 +1,35 @@
+{
+  "name": "life-admin",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Personal money, house goal, document vault, reminders and gifts — synced to Apple Calendar. Next.js + TypeScript, runs free on Cloudflare.",
+  "scripts": {
+    "dev": "node scripts/dev.ts",
+    "api": "node scripts/api-server.ts",
+    "build": "next build",
+    "preview": "next build && SERVE_STATIC=1 node scripts/api-server.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --test-reporter=spec tests/*.test.ts",
+    "check": "npm run typecheck && npm test",
+    "cf:dev": "next build && wrangler dev",
+    "db:migrate:local": "wrangler d1 migrations apply life-admin --local",
+    "db:migrate": "wrangler d1 migrations apply life-admin --remote",
+    "deploy": "next build && wrangler deploy"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "dependencies": {
+    "next": "^16.0.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.18.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "typescript": "^5.9.0",
+    "wrangler": "^4.0.0"
+  }
+}

@@ -1,0 +1,28 @@
+# Cloudflare Workers config — everything here fits the free plan.
+name = "life-admin"
+main = "worker/index.ts"
+compatibility_date = "2026-11-01"
+
+# The Next.js static export (./out, made by `next build`) is served as static assets;
+# /api and /calendar go to the Worker.
+[assets]
+directory = "./out"
+binding = "ASSETS"
+run_worker_first = ["/api/*", "/calendar/*"]
+
+# D1 (SQLite). Create it once with:  npx wrangler d1 create life-admin
+# then paste the printed database_id below.
+[[d1_databases]]
+binding = "DB"
+database_name = "life-admin"
+database_id = "0926345e-3023-4fb0-bf65-5d53168c16b7"
+migrations_dir = "migrations"
+
+# R2 bucket for encrypted vault files. Create once with:  npx wrangler r2 bucket create life-admin-vault
+[[r2_buckets]]
+binding = "VAULT"
+bucket_name = "life-admin-vault"
+
+# Secrets (never commit them):
+#   npx wrangler secret put APP_PASSWORD
+#   npx wrangler secret put SESSION_SECRET     (any random 32+ characters)
