@@ -53,13 +53,24 @@ const isB64u = (s: unknown): s is string => typeof s === 'string' && /^[A-Za-z0-
 
 // ---------------------------------------------------------------- RFC 8291 payload encryption
 /** Encrypts `plaintext` for a subscription (aes128gcm, one record of 4096 bytes). */
-export async function encryptPayload(plaintext: Uint8Array, p256dh: string, auth: string): Promise<Uint8Array<ArrayBuffer>> {
+export interface FixedEncryption { asPrivateKey: CryptoKey; asPublic: Uint8Array; salt: Uint8Array }
+
+/** `fixed` pins the ephemeral key and salt; only the RFC 8291 test vector uses it. */
+export async function encryptPayload(plaintext: Uint8Array, p256dh: string, auth: string, fixed?: FixedEncryption): Promise<Uint8Array<ArrayBuffer>> {
   const uaPublic = b64uDecode(p256dh);
   const authSecret = b64uDecode(auth);
   const uaKey = await crypto.subtle.importKey('raw', uaPublic, { name: 'ECDH', namedCurve: 'P-256' }, false, []);
-  const asPair = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']) as CryptoKeyPair;
-  const asPublic = new Uint8Array(await crypto.subtle.exportKey('raw', asPair.publicKey));
-  const ecdh = await crypto.subtle.deriveBits({ name: 'ECDH', public: uaKey }, asPair.privateKey, 256);
+  let asPrivate: CryptoKey;
+  let asPublic: Uint8Array;
+  if (fixed) {
+    asPrivate = fixed.asPrivateKey;
+    asPublic = fixed.asPublic;
+  } else {
+    const asPair = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']) as CryptoKeyPair;
+    asPrivate = asPair.privateKey;
+    asPublic = new Uint8Array(await crypto.subtle.exportKey('raw', asPair.publicKey));
+  }
+  const ecdh = await crypto.subtle.deriveBits({ name: 'ECDH', public: uaKey }, asPrivate, 256);
 
   const hkdf = async (salt: Uint8Array<ArrayBuffer>, ikm: ArrayBuffer | Uint8Array<ArrayBuffer>, info: Uint8Array<ArrayBuffer>, bytes: number): Promise<Uint8Array> => {
     const k = await crypto.subtle.importKey('raw', ikm, 'HKDF', false, ['deriveBits']);
@@ -67,7 +78,7 @@ export async function encryptPayload(plaintext: Uint8Array, p256dh: string, auth
   };
   const keyInfo = concat(enc.encode('WebPush: info\0'), uaPublic, asPublic);
   const ikm = await hkdf(authSecret, ecdh, keyInfo, 32);
-  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const salt = fixed ? concat(fixed.salt) : crypto.getRandomValues(new Uint8Array(16));
   const cek = await hkdf(salt, concat(ikm), enc.encode('Content-Encoding: aes128gcm\0'), 16);
   const nonce = await hkdf(salt, concat(ikm), enc.encode('Content-Encoding: nonce\0'), 12);
 
@@ -104,7 +115,11 @@ export function vapidConfig(env: Env): VapidConfig | null {
 // ---------------------------------------------------------------- sending
 export interface Sender {
   deliver(sub: Subscription, payload: PushPayload): Promise<void>;
+  /** Push requests still allowed in this run (free plan: 50 subrequests per invocation). */
+  remaining(): number;
 }
+
+export const MAX_PUSH_FETCHES_PER_RUN = 40;
 
 /** Marks a delivery the push service says is gone (404/410). */
 class GoneError extends Error {}
@@ -113,8 +128,11 @@ class GoneError extends Error {}
 export async function createSender(cfg: VapidConfig, fetchImpl: FetchImpl, now: Date = new Date()): Promise<Sender> {
   const key = await importVapidKey(cfg.publicKey, cfg.privateKey);
   const jwts = new Map<string, string>();
+  let left = MAX_PUSH_FETCHES_PER_RUN;
   return {
+    remaining: () => left,
     async deliver(sub, payload) {
+      left--;
       const aud = new URL(sub.endpoint).origin;
       let jwt = jwts.get(aud);
       if (!jwt) { jwt = await vapidJwt(key, aud, cfg.subject, now); jwts.set(aud, jwt); }
@@ -137,11 +155,14 @@ export async function createSender(cfg: VapidConfig, fetchImpl: FetchImpl, now: 
 }
 
 /** Sends to every stored device; prunes gone ones, counts failures on the rest. */
-export async function sendToAll(env: Env, sender: Sender, payload: PushPayload): Promise<{ sent: number; failed: number; devices: number }> {
+export async function sendToAll(env: Env, sender: Sender, payload: PushPayload): Promise<{ sent: number; failed: number; devices: number; attempted: number }> {
   const subs = await all<Subscription>(env, 'SELECT id, endpoint, p256dh, auth FROM push_subscriptions');
   let sent = 0;
   let failed = 0;
+  let attempted = 0;
   for (const sub of subs) {
+    if (sender.remaining() <= 0) break;
+    attempted++;
     try {
       await sender.deliver(sub, payload);
       sent++;
@@ -152,7 +173,7 @@ export async function sendToAll(env: Env, sender: Sender, payload: PushPayload):
       else await run(env, 'UPDATE push_subscriptions SET failures = failures + 1 WHERE id = ?', sub.id);
     }
   }
-  return { sent, failed, devices: subs.length };
+  return { sent, failed, devices: subs.length, attempted };
 }
 
 // ---------------------------------------------------------------- routes
@@ -179,7 +200,14 @@ export function register(router: Router): void {
     const p256dh = keys?.p256dh;
     const auth = keys?.auth;
     if (!isB64u(p256dh) || !isB64u(auth)) throw badRequest('keys.p256dh and keys.auth must be base64url');
-    if (b64uDecode(p256dh).length !== 65 || b64uDecode(auth).length < 16) throw badRequest('keys have the wrong length');
+    try {
+      if (b64uDecode(auth).length !== 16) throw new Error('auth');
+      const raw = b64uDecode(p256dh);
+      if (raw.length !== 65) throw new Error('p256dh');
+      await crypto.subtle.importKey('raw', raw, { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+    } catch {
+      throw badRequest('keys.p256dh must be a P-256 public key and keys.auth 16 bytes, both base64url');
+    }
     const label = 'label' in b && b.label !== null ? str(b, 'label', { required: false, max: 60 }) : null;
     const id = newId();
     await run(env,
@@ -207,15 +235,21 @@ export function register(router: Router): void {
 }
 
 // ---------------------------------------------------------------- dispatch
-/** Strips money like "R$ 1.234,56", "$5", "BRL 10,00" from text meant for the lock screen. */
+const ISO_CODES = 'BRL|USD|EUR|GBP|CHF|JPY|CAD|AUD|NZD|MXN|ARS|CLP|COP|PEN|UYU|CNY|INR|SEK|NOK|DKK|PLN|CZK|ZAR|KRW|RUB|TRY';
+const SYMBOL = `(?:[A-Z]{0,3}\\p{Sc}|(?:${ISO_CODES}))`;
+const NUMBER = '\\d+(?:[.,\\u00a0\\u202f\\u2009\\u2019\\u0027]\\d+)*';
+const SIGN = '[-\\u2212\\u2013]?';
+const MONEY_RE = new RegExp(
+  `${SIGN}\\s*${SYMBOL}\\s*${SIGN}\\s*${NUMBER}|${SIGN}\\s*${NUMBER}\\s*${SYMBOL}`, 'gu');
+
+/** Strips money ("R$ 1.234,56", "59,90 R$", "-1234,50 €", "CHF 1.234,50", "JP¥ 1.235", "BRL 10,00") from lock-screen text. */
 export function stripMoney(text: string): string {
-  return text
-    .replace(/(?:R\$|US\$|\$|€|£)\s?\d[\d.,]*/g, '')
-    .replace(/\b(?:BRL|USD|EUR|GBP)\s?\d[\d.,]*/g, '')
-    .replace(/\d[\d.,]*\s?(?:BRL|USD|EUR|GBP|reais)\b/gi, '')
-    .replace(/\s{2,}/g, ' ').replace(/\s+([,.;:)])/g, '$1').replace(/\(\s*\)/g, '').replace(/[\s:–-]+$/, '').trim();
+  return text.replace(MONEY_RE, '')
+    .replace(/\s{2,}/g, ' ').replace(/\s+([,.;:)])/g, '$1').replace(/\(\s*\)/g, '').replace(/\s{2,}/g, ' ').replace(/[\s:–-]+$/, '').trim();
 }
 
+// DST: alerts use the zone's UTC offset at the item's own date, the same wall-clock rule as the calendar feed's
+// alarms, so a notification and its calendar alarm always fire together (also across a DST change).
 /** UTC instant of local wall-clock `date` + `time` ("HH:MM", default midnight) in an IANA zone. */
 export function localInstant(date: string, time: string | null, tz: string): number {
   const [y, m, d] = date.split('-').map(Number) as [number, number, number];
@@ -257,14 +291,11 @@ export async function dispatchNotifications(env: Env, settings: Settings, deps: 
   const winStart = nowMs - 65 * 60000;
   const total = { sent: 0, failed: 0 };
 
-  /** Claim the log key, send, and release the claim if no device got it so the next run retries. */
-  const sendOnce = async (key: string, payload: PushPayload): Promise<void> => {
-    const claim = await run(env, 'INSERT OR IGNORE INTO push_log (key, sent_at) VALUES (?, ?)', key, nowIso());
-    if (changes(claim) === 0) return;
-    const r = await sendToAll(env, sender, payload);
-    total.sent += r.sent;
-    total.failed += r.failed;
-    if (r.sent === 0) await run(env, 'DELETE FROM push_log WHERE key = ?', key);
+  /** Store the notification as pending (once per key); it is sent below and retried until it lands or 24 h pass. */
+  const enqueue = async (key: string, payload: PushPayload, dueAt: Date): Promise<void> => {
+    await run(env,
+      `INSERT OR IGNORE INTO push_log (key, sent_at, status, attempts, payload, due_at) VALUES (?, ?, 'pending', 0, ?, ?)`,
+      key, nowIso(), JSON.stringify(payload), dueAt.toISOString());
   };
 
   const series = await collectItems(deps.providers, env, settings);
@@ -281,11 +312,11 @@ export async function dispatchNotifications(env: Env, settings: Settings, deps: 
         const at = start - offset * 60000;
         if (at <= winStart || at > nowMs) continue;
         const title = settings.privacyMode ? stripMoney(item.title) : item.title;
-        await sendOnce(`alert:${item.id}:${offset}`, {
+        await enqueue(`alert:${item.id}:${offset}`, {
           title: clip(title || 'Reminder', 120),
           body: whenText(item, today),
           url: itemUrl(item),
-        });
+        }, new Date(at));
       }
     }
   }
@@ -295,7 +326,27 @@ export async function dispatchNotifications(env: Env, settings: Settings, deps: 
     if (!n.push) continue;
     const title = settings.privacyMode ? stripMoney(n.title) : n.title;
     const body = n.body ? (settings.privacyMode ? stripMoney(n.body) : n.body) : '';
-    await sendOnce(`nudge:${n.id}`, { title: clip(title, 120), body: clip(body, 200), url: '/' });
+    await enqueue(`nudge:${n.id}`, { title: clip(title, 120), body: clip(body, 200), url: '/' }, now);
+  }
+
+  // Send everything pending: what just came due plus earlier failures (retried hourly for 24 h).
+  const pending = await all<{ key: string; payload: string | null; due_at: string | null }>(env,
+    "SELECT key, payload, due_at FROM push_log WHERE status = 'pending' ORDER BY due_at");
+  for (const row of pending) {
+    if (row.due_at && nowMs - Date.parse(row.due_at) > 24 * 3600 * 1000) {
+      await run(env, "UPDATE push_log SET status = 'expired', payload = NULL WHERE key = ?", row.key);
+      continue;
+    }
+    if (sender.remaining() <= 0) break; // the rest stays pending for the next run
+    try {
+      const r = await sendToAll(env, sender, JSON.parse(row.payload || '{}') as PushPayload);
+      total.sent += r.sent;
+      total.failed += r.failed;
+      if (r.sent > 0) await run(env, "UPDATE push_log SET status = 'sent', sent_at = ?, payload = NULL WHERE key = ?", nowIso(), row.key);
+      else if (r.attempted > 0) await run(env, 'UPDATE push_log SET attempts = attempts + 1, last_error_at = ? WHERE key = ?', nowIso(), row.key);
+    } catch {
+      total.failed++; // the row stays pending, so the next run tries again
+    }
   }
   return total;
 }

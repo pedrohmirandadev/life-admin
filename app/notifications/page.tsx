@@ -47,8 +47,15 @@ export default function NotificationsPage() {
       const permission = await Notification.requestPermission();
       if (permission !== 'granted') { toast('Notifications are blocked. Allow them in Settings.'); return; }
       const reg = await navigator.serviceWorker.ready;
-      const sub = (await reg.pushManager.getSubscription())
-        ?? await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlBase64ToBytes(data.public_key) });
+      const key = urlBase64ToBytes(data.public_key);
+      let sub = await reg.pushManager.getSubscription();
+      // After a VAPID key change the old subscription is useless (the push service answers 403): replace it.
+      const old = sub?.options.applicationServerKey;
+      if (sub && (!old || bytesToB64u(old) !== data.public_key)) {
+        await sub.unsubscribe();
+        sub = null;
+      }
+      sub = sub ?? await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
       await post('/api/push/subscribe', {
         endpoint: sub.endpoint,
         keys: { p256dh: bytesToB64u(sub.getKey('p256dh')), auth: bytesToB64u(sub.getKey('auth')) },

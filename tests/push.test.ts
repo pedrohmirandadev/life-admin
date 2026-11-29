@@ -3,7 +3,7 @@ import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac, createECDH, createDecipheriv, createPublicKey, createVerify, randomBytes } from 'node:crypto';
 import { handle } from '../worker/index.ts';
-import { dispatchNotifications, encryptPayload, stripMoney, localInstant, b64uEncode, type FetchImpl } from '../worker/integrations/push.ts';
+import { dispatchNotifications, encryptPayload, stripMoney, localInstant, b64uEncode, b64uDecode, MAX_PUSH_FETCHES_PER_RUN, type FetchImpl } from '../worker/integrations/push.ts';
 import { makeItem, type TimedItemProvider } from '../worker/core/timed-items.ts';
 import { createD1, applyMigrations, createR2 } from '../scripts/shims.ts';
 import type { Env } from '../worker/env.ts';
@@ -183,14 +183,14 @@ test('410 deletes the subscription, other errors bump failures', async () => {
   await addDevice(a, 'https://gone.example.net/a');
   await addDevice(b, 'https://flaky.example.net/b');
   respond = (u) => (u.includes('gone') ? 410 : 500);
-  const r = await dispatchNotifications(env, settings, { providers: [provider(bill('2026-12-01', [-540]))], nudgeProviders: [], fetchImpl }, new Date('2026-12-01T12:00:00Z'));
+  const r = await dispatchNotifications(env, settings, { providers: [provider(bill('2026-12-01', [-540]))], nudgeProviders: [], fetchImpl }, new Date('2026-12-01T12:05:00Z'));
   assert.deepEqual(r, { sent: 0, failed: 2 });
   const devices = (await api('GET', '/api/push')).data.devices;
   assert.equal(devices.length, 1);
   assert.equal(devices[0].failures, 1);
   // nothing delivered, so the key was released and the next run retries
   respond = () => 201;
-  const r2 = await dispatchNotifications(env, settings, { providers: [provider(bill('2026-12-01', [-540]))], nudgeProviders: [], fetchImpl }, new Date('2026-12-01T12:20:00Z'));
+  const r2 = await dispatchNotifications(env, settings, { providers: [provider(bill('2026-12-01', [-540]))], nudgeProviders: [], fetchImpl }, new Date('2026-12-01T13:05:00Z'));
   assert.deepEqual(r2, { sent: 1, failed: 0 });
 });
 
@@ -232,6 +232,22 @@ test('recurring items alert per occurrence', async () => {
 });
 
 // ---- privacy, urls, nudges -------------------------------------------------------------------
+test('stripMoney table: real Intl output, both symbol positions, negatives', () => {
+  for (const locale of ['pt-BR', 'en-US', 'en-GB', 'es-ES', 'pt-PT']) {
+    for (const currency of ['BRL', 'EUR', 'USD', 'CHF', 'JPY']) {
+      for (const n of [59.9, -59.9, 1234.5, -1234.5, 1234567.89]) {
+        const money = new Intl.NumberFormat(locale, { style: 'currency', currency }).format(n);
+        assert.equal(stripMoney(`Pay ${money} today`), 'Pay today', `${locale} ${currency} "${money}"`);
+        assert.equal(stripMoney(`Total: ${money}`), 'Total', `${locale} ${currency} "${money}"`);
+      }
+    }
+  }
+  assert.equal(stripMoney('JP¥ 1.235 for rent'), 'for rent');
+  assert.equal(stripMoney('Pay 59,90 R$ now'), 'Pay now');
+  assert.equal(stripMoney('Passport expires 2027-03-01'), 'Passport expires 2027-03-01');
+  assert.equal(stripMoney('3 items due'), '3 items due');
+});
+
 test('stripMoney removes amounts', () => {
   assert.equal(stripMoney('Rent R$ 1.234,56'), 'Rent');
   assert.equal(stripMoney('Pay R$ 50 to Ana'), 'Pay to Ana');
@@ -281,4 +297,89 @@ test('without VAPID keys or devices nothing is sent', async () => {
   await addDevice(newDevice());
   assert.deepEqual(await dispatchNotifications({ ...env, VAPID_PUBLIC_KEY: undefined }, settings, deps, new Date('2026-12-10T12:00:00Z')), { sent: 0, failed: 0 });
   assert.equal(sentTo.length, 0);
+});
+
+// ---- RFC 8291 section 5 / appendix A vector ---------------------------------------------------
+test('RFC 8291 test vector: fixed ephemeral key and salt give the RFC bytes', async () => {
+  const asPublic = b64uDecode('BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8');
+  const asPrivateKey = await crypto.subtle.importKey('jwk', {
+    kty: 'EC', crv: 'P-256', d: 'yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw',
+    x: b64uEncode(asPublic.slice(1, 33)), y: b64uEncode(asPublic.slice(33)),
+  }, { name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
+  const out = await encryptPayload(
+    new TextEncoder().encode('When I grow up, I want to be a watermelon'),
+    'BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4',
+    'BTBZMqHH6r4Tts7J_aSIgg',
+    { asPrivateKey, asPublic, salt: b64uDecode('DGv6ra1nlYgDCS1FRnbzlw') });
+  assert.equal(b64uEncode(out),
+    'DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPTpK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN');
+});
+
+// ---- retries, claims, caps --------------------------------------------------------------------
+test('retry at the real cron schedule: 12:05Z fails with 500, 13:05Z sends, 14:05Z does not repeat', async () => {
+  await addDevice(newDevice());
+  const deps = { providers: [provider(bill('2026-12-10', [-540]))], nudgeProviders: [], fetchImpl }; // due 12:00Z
+  respond = () => 500;
+  assert.deepEqual(await dispatchNotifications(env, settings, deps, new Date('2026-12-10T12:05:00Z')), { sent: 0, failed: 1 });
+  respond = () => 201;
+  assert.deepEqual(await dispatchNotifications(env, settings, deps, new Date('2026-12-10T13:05:00Z')), { sent: 1, failed: 0 });
+  assert.deepEqual(await dispatchNotifications(env, settings, deps, new Date('2026-12-10T14:05:00Z')), { sent: 0, failed: 0 });
+  const row = await env.DB.prepare("SELECT status, attempts FROM push_log WHERE key LIKE 'alert:%'").bind().first<{ status: string; attempts: number }>();
+  assert.equal(row?.status, 'sent');
+  assert.equal(row?.attempts, 1);
+});
+
+test('pending notifications are given up 24 h after they were due', async () => {
+  await addDevice(newDevice());
+  const deps = { providers: [provider(bill('2026-12-10', [-540]))], nudgeProviders: [], fetchImpl };
+  respond = () => 500;
+  await dispatchNotifications(env, settings, deps, new Date('2026-12-10T12:05:00Z'));
+  respond = () => 201;
+  assert.deepEqual(await dispatchNotifications(env, settings, deps, new Date('2026-12-11T12:30:00Z')), { sent: 0, failed: 0 });
+  const row = await env.DB.prepare("SELECT status FROM push_log WHERE key LIKE 'alert:%'").bind().first<{ status: string }>();
+  assert.equal(row?.status, 'expired');
+});
+
+test('if sending throws, the notification stays pending and the next run delivers it', async () => {
+  await addDevice(newDevice());
+  const realDb = env.DB;
+  env = { ...env, DB: { prepare: (sql: string) => {
+    if (sql.startsWith('UPDATE push_subscriptions')) throw new Error('db down');
+    return realDb.prepare(sql);
+  } } };
+  const deps = { providers: [provider(bill('2026-12-10', [-540]))], nudgeProviders: [], fetchImpl };
+  const r = await dispatchNotifications(env, settings, deps, new Date('2026-12-10T12:05:00Z'));
+  assert.equal(r.failed, 1);
+  const row = await realDb.prepare("SELECT status FROM push_log WHERE key LIKE 'alert:%'").bind().first<{ status: string }>();
+  assert.equal(row?.status, 'pending');
+  env = { ...env, DB: realDb };
+  assert.equal((await dispatchNotifications(env, settings, deps, new Date('2026-12-10T13:05:00Z'))).sent, 1);
+});
+
+test('at most 40 push requests per run; the rest waits for the next run', async () => {
+  await addDevice(newDevice());
+  const items = Array.from({ length: 45 }, (_, i) => makeItem({
+    module: 'reminders', entityId: `r${i}`, kind: 'custom', title: `Item ${i}`, date: '2026-12-10', tz: 'America/Sao_Paulo', alertsMinutesBefore: [-540],
+  }));
+  const deps = { providers: [provider(...items)], nudgeProviders: [], fetchImpl };
+  assert.equal((await dispatchNotifications(env, settings, deps, new Date('2026-12-10T12:05:00Z'))).sent, MAX_PUSH_FETCHES_PER_RUN);
+  assert.equal((await dispatchNotifications(env, settings, deps, new Date('2026-12-10T13:05:00Z'))).sent, 5);
+});
+
+test('notes never appear in a payload (vault item)', async () => {
+  const dev = newDevice();
+  await addDevice(dev);
+  const doc = makeItem({ module: 'vault', entityId: 'd1', kind: 'doc_expiry', title: 'Passport expires', notes: 'number X1234567 secret', date: '2026-12-10', tz: 'America/Sao_Paulo', alertsMinutesBefore: [-540] });
+  await dispatchNotifications(env, settings, { providers: [provider(doc)], nudgeProviders: [], fetchImpl }, new Date('2026-12-10T12:05:00Z'));
+  const text = receive(sentTo[0]!.body, dev.ecdh, dev.auth);
+  assert.ok(!text.includes('X1234567') && !text.includes('secret'));
+  assert.equal(JSON.parse(text).url, '/vault');
+});
+
+test('subscribe: bad base64 and a point that is not on the curve answer 400', async () => {
+  const dev = newDevice();
+  const bad = async (keys: object): Promise<number> => (await api('POST', '/api/push/subscribe', { endpoint: 'https://x.example/a', keys })).status;
+  assert.equal(await bad({ p256dh: 'A', auth: dev.authB64 }), 400);
+  assert.equal(await bad({ p256dh: b64uEncode(new Uint8Array(65).fill(4)), auth: dev.authB64 }), 400);
+  assert.equal(await bad({ p256dh: dev.p256dh, auth: b64uEncode(randomBytes(17)) }), 400);
 });
