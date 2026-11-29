@@ -48,7 +48,7 @@ export default function SettingsPage() {
         </label>
         <label className="field"><span>Time zone</span><input value={timezone} onChange={(e) => setTimezone(e.target.value)} /></label>
         <label className="field row">
-          <span>Privacy mode: keep amounts out of Calendar</span>
+          <span>Privacy mode: keep amounts out of Calendar and notifications</span>
           <input type="checkbox" className="check" checked={privacy} onChange={(e) => setPrivacy(e.target.checked)} />
         </label>
         {error && <p className="error">{error}</p>}

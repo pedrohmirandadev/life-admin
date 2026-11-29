@@ -4,15 +4,21 @@ Your personal app for **money and your house fund**, a **document vault**, **rem
 all showing up in **Apple Calendar**. **TypeScript + Next.js**, installs on your iPhone from Safari,
 runs free on Cloudflare.
 
-## What's in v1
+## What's in it
 | Area | What you can do |
 |---|---|
-| House fund / goals | Target + deadline → monthly amount (with expected return). Log each month; it re-plans and shows on track / behind. Prefilled: R$100k by Dec 2027, R$55k saved, 0.75%/month. |
-| Money | Income/expenses by month, categories, bills & subscriptions (reminders 3/7 days before), subscription cost per year |
-| Vault | Passport, IDs, insurance, warranties… Files and numbers are **encrypted on your phone** (AES‑256‑GCM) before upload. Expiry + "start renewal" reminders. Auto-locks after 2 min. |
+| Home | House fund ring, this month's spending vs budget, lowest balance in the next 30 days, nudges worth a look, what's coming up. Two columns on a computer. |
+| Money | Accounts with balances (Nubank account + card), **Nubank import** (CSV or OFX — any bank's OFX works) with preview, duplicate detection and undo, categories learned from your corrections, **monthly budgets** per category (optional rollover), bills, subscriptions and **salary**, a **30-day forecast**, and **subscription nudges** (new subscription spotted, price went up, renews in 7 days). |
+| House | House fund plan (re-plans every month), **FGTS** balance and projection, **house simulator** (what price you can buy in a given month, SAC vs Price installments, closing costs, 30%-of-income and 20%-down rules), return estimated from the **CDI rate fetched daily from the Banco Central**. |
+| Vault | Passport, IDs, insurance, warranties… Files and numbers are **encrypted on your device** (AES‑256‑GCM) before upload. Expiry + "start renewal" reminders. Auto-locks after 2 min. |
 | Gifts | People, birthdays and dates, quick capture ("Mãe: perfume"), bought → expense recorded once, "already gave this" warning |
 | Reminders | Your own reminders (one-off or repeating) + a 90-day agenda of everything |
+| Notifications | **Push notifications** on the iPhone (installed app) and computer for bills, renewals, deposits, expiries, birthdays and important nudges. Sent by an hourly job. |
+| Siri & Shortcuts | "Hey Siri, expense" → "45,90 mercado". Also: month summary, new reminder, gift idea, house fund status. Uses a revocable key. |
 | Apple Calendar | Private subscription link: bills, deposit days, expiries, birthdays, "buy gift" dates, reminders |
+
+Looks like a native iPhone app (light and dark); on a computer it gets a Mac-style sidebar.
+On a Mac, Safari → File → **Add to Dock** installs it as its own window.
 
 ## How it's built
 ```
@@ -38,8 +44,8 @@ bash setup/install.sh     # moves agents/skills into .claude/, CI into .github/,
 
 ## Day to day
 ```bash
-npm run dev        # app on http://localhost:3000 (hot reload) + API on :8787, local SQLite — no Cloudflare needed
-npm run check      # type-check + 20 tests
+npm run dev        # app on http://localhost:3000 (hot reload; PORT=3100 npm run dev for another port) + API on :8787, local SQLite
+npm run check      # type-check + all tests
 npm run preview    # production build served locally on :8787
 ```
 
@@ -52,20 +58,26 @@ npx wrangler r2 bucket create life-admin-vault      # Cloudflare may ask you to 
 npx wrangler d1 migrations apply life-admin --remote
 npx wrangler secret put APP_PASSWORD                # your login password
 npx wrangler secret put SESSION_SECRET              # paste 40+ random characters (e.g. `openssl rand -base64 48`)
+node scripts/vapid-keys.ts                          # prints a key pair for push notifications, then:
+npx wrangler secret put VAPID_PUBLIC_KEY
+npx wrangler secret put VAPID_PRIVATE_KEY
+npx wrangler secret put VAPID_SUBJECT               # e.g. mailto:you@example.com
 npm run deploy                                      # next build + wrangler deploy → https://life-admin.<you>.workers.dev
 ```
 Then on your iPhone: open that link in **Safari → Share → Add to Home Screen**.
-In the app: **More → Apple Calendar → Create link → Subscribe on this iPhone**.
+In the app: **More → Apple Calendar → Create link → Subscribe on this iPhone**,
+**More → Notifications → Turn on notifications** (only works from the Home Screen app), and
+**More → Siri & Shortcuts → Create key**, then follow the steps shown to build each Shortcut.
 
 Optional auto-deploy: push to a private GitHub repo and add the repo secrets `CLOUDFLARE_API_TOKEN`
 and `CLOUDFLARE_ACCOUNT_ID`. `.github/workflows/deploy.yml` then checks and deploys on every push to `main`.
 
 ## Free-tier fit
-Workers 100k requests/day · D1 500 MB · R2 10 GB. One person uses a tiny fraction of this.
+Workers 100k requests/day · D1 500 MB · R2 10 GB · Cron Triggers included (one hourly job). Apple delivers web push for free;
+the Banco Central data API is public and free. One person uses a tiny fraction of all of this.
 
-## Next features (ready for the agents in `.claude/agents`)
-- Push notifications on the iPhone (Web Push + Cron Trigger)
-- Import Nubank statements (CSV/OFX) with duplicate detection
-- Monthly budgets per category, snooze for reminders, encrypted export/backup
+## Next features
+- Encrypted export/backup, snooze for reminders, generic CSV import with column mapping
+- Split transactions, multi-currency accounts
 
 In Claude Code: `Use the architect agent and the parallel-build skill to add <feature>.`
