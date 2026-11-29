@@ -58,8 +58,20 @@ export default function ShortcutsPage() {
     }
   };
 
-  if (error) return <><PageHeader title="Siri & Shortcuts" /><ErrorCard error={error} retry={reload} /></>;
-  if (!data) return <><PageHeader title="Siri & Shortcuts" /><Loading /></>;
+  const newKeyCard = lastKey ? (
+    <div className="card">
+      <h2>New key</h2>
+      <p className="small warn">This is the only time you will see this key. Copy it now and paste it into your Shortcut. Anyone with it can add expenses and read your summary, so don’t share it. You can revoke it any time.</p>
+      <code className="link">{lastKey}</code>
+      <div className="actions">
+        <button onClick={() => { void copy(lastKey); }}>Copy key</button>
+        <button className="secondary" onClick={() => setLastKey(null)}>Done</button>
+      </div>
+    </div>
+  ) : null;
+
+  if (error) return <><PageHeader title="Siri & Shortcuts" />{newKeyCard}<ErrorCard error={error} retry={reload} /></>;
+  if (!data) return <><PageHeader title="Siri & Shortcuts" />{newKeyCard}<Loading /></>;
 
   const keyText = lastKey ?? '<your key>';
 
@@ -67,17 +79,7 @@ export default function ShortcutsPage() {
     <>
       <PageHeader title="Siri & Shortcuts" subtitle="Talk to Life Admin: “Hey Siri, Life expense”" action={<button onClick={createKey}>New key</button>} />
 
-      {lastKey && (
-        <div className="card">
-          <h2>New key</h2>
-          <p className="small warn">This is the only time you will see this key. Copy it now and paste it into your Shortcut. Anyone with it can add expenses and read your summary, so don’t share it. You can revoke it any time.</p>
-          <code className="link">{lastKey}</code>
-          <div className="actions">
-            <button onClick={() => { void copy(lastKey); }}>Copy key</button>
-            <button className="secondary" onClick={() => setLastKey(null)}>Done</button>
-          </div>
-        </div>
-      )}
+      {newKeyCard}
 
       <Section title="Keys" />
       {data.length === 0 ? (

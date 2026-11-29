@@ -89,8 +89,11 @@ async function expense(ctx: Ctx): Promise<Response> {
     return reply('I could not save that expense. Please try again.', false, undefined, 500);
   }
 
-  const cat = await first<{ name: string }>(env, 'SELECT name FROM categories WHERE id = ?', categoryId);
-  const catName = cat?.name ?? 'Other';
+  // The row is saved: nothing below may fail the reply (a retry would duplicate the expense).
+  let catName = 'Other';
+  try {
+    catName = (await first<{ name: string }>(env, 'SELECT name FROM categories WHERE id = ?', categoryId))?.name ?? 'Other';
+  } catch { /* keep the fallback */ }
   let speech = `Saved ${speakMoney(p.amountMinor, settings)} for ${catName}.`;
   const data: Record<string, unknown> = { transaction_id: tx.id, amount_minor: -p.amountMinor, category_id: categoryId, account_id: p.accountId };
   try {
@@ -209,6 +212,7 @@ function safe(h: (ctx: Ctx) => Promise<Response>): (ctx: Ctx) => Promise<Respons
     try {
       return await h(ctx);
     } catch (e) {
+      console.error('Siri handler failed', ctx.url.pathname);
       return reply('Something went wrong. Please try again in the app.', false, undefined, e instanceof HttpError ? e.status : 500);
     }
   };

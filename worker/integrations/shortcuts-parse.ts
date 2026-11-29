@@ -81,7 +81,7 @@ export function parseExpenseText(text: string): ParsedExpense {
     const k = plain(w).replace(/[^\p{L}$]/gu, '');
     if (DEBIT_WORDS.has(k)) debit = true;
     else if (CARD_WORDS.has(k)) card = true;
-    else if (!FILLER.has(k)) words.push(w);
+    else if (!FILLER.has(k) && !/^[-+−]+$/.test(w)) words.push(w);
   }
   return { amountMinor, accountId: card && !debit ? 'acc_card' : 'acc_main', payee: trimPunct(words.join(' ')).slice(0, 120) };
 }
@@ -92,12 +92,18 @@ const WEEKDAYS: Record<string, number> = {
   wednesday: 3, quarta: 3, 'quarta-feira': 3, thursday: 4, quinta: 4, 'quinta-feira': 4,
   friday: 5, sexta: 5, 'sexta-feira': 5, saturday: 6, sabado: 6,
 };
-const MONTHS: Record<string, number> = {
-  janeiro: 1, jan: 1, january: 1, fevereiro: 2, fev: 2, february: 2, feb: 2, marco: 3, mar: 3, march: 3,
-  abril: 4, abr: 4, april: 4, apr: 4, maio: 5, mai: 5, may: 5, junho: 6, jun: 6, june: 6, julho: 7, jul: 7, july: 7,
-  agosto: 8, ago: 8, august: 8, aug: 8, setembro: 9, set: 9, september: 9, sep: 9, sept: 9,
-  outubro: 10, out: 10, october: 10, oct: 10, novembro: 11, nov: 11, november: 11, dezembro: 12, dez: 12, december: 12, dec: 12,
+// Full names always count as a month. Abbreviations are everyday words too ("set", "out", "mar", "ago"),
+// so they only count after "de"/"of" ("10 de dez") or before a year ("dec 15, 2027").
+const MONTHS_FULL: Record<string, number> = {
+  janeiro: 1, january: 1, fevereiro: 2, february: 2, marco: 3, march: 3, abril: 4, april: 4, maio: 5, may: 5,
+  junho: 6, june: 6, julho: 7, july: 7, agosto: 8, august: 8, setembro: 9, september: 9, outubro: 10, october: 10,
+  novembro: 11, november: 11, dezembro: 12, december: 12,
 };
+const MONTHS_ABBR: Record<string, number> = {
+  jan: 1, fev: 2, feb: 2, mar: 3, abr: 4, apr: 4, mai: 5, jun: 6, jul: 7, ago: 8, aug: 8, set: 9, sep: 9, sept: 9,
+  out: 10, oct: 10, nov: 11, dez: 12, dec: 12,
+};
+const UNITS = new Set(['kg', 'g', 'l', 'ml', 'litro', 'litros', 'kilo', 'kilos', 'quilo', 'quilos', 'xicara', 'xicaras', 'cup', 'cups']);
 const LEAD_IN = new Set(['on', 'next', 'by', 'for', 'na', 'no', 'em', 'para', 'pra', 'ate', 'dia', 'proxima', 'proximo', 'este', 'esta']);
 const LEAD_VERBS = /^(?:(?:please\s+)?remind me(?: to| of)?|(?:por favor\s+)?(?:me\s+)?lembr(?:ar|a|e)(?: de| que)?)\s+/i;
 
@@ -131,28 +137,37 @@ function explicitDateAt(tokens: string[], i: number, today: string): { date: str
   const k = key(tokens[i]);
   const slash = /^(\d{1,2})\/(\d{1,2})(?:\/(\d{2}|\d{4}))?$/.exec(k);
   if (slash) {
+    if (UNITS.has(key(tokens[i + 1]))) return null; // "1/2 kg" is a quantity, not a date
     const y = slash[3] ? (slash[3].length === 2 ? 2000 + Number(slash[3]) : Number(slash[3])) : null;
     return { date: makeDate(Number(slash[1]), Number(slash[2]), y, today), len: 1 };
   }
-  if (/^\d{1,2}(?:st|nd|rd|th|o)?$/.test(k)) {
+  const ORD = /^(\d{1,2})(?:st|nd|rd|th|º|ª)?$/;
+  const day = ORD.exec(k);
+  if (day) {
     let j = i + 1;
-    if (['de', 'of'].includes(key(tokens[j]))) j++;
-    const mo = MONTHS[key(tokens[j])];
-    if (mo) {
-      j++;
-      let y: number | null = null;
-      if (key(tokens[j]) === 'de' && yearOf(tokens[j + 1])) { y = yearOf(tokens[j + 1]); j += 2; }
-      else if (yearOf(tokens[j])) { y = yearOf(tokens[j]); j++; }
-      return { date: makeDate(parseInt(k, 10), mo, y, today), len: j - i };
-    }
-    return null;
+    const linked = ['de', 'of'].includes(key(tokens[j]));
+    if (linked) j++;
+    const name = key(tokens[j]);
+    const full = MONTHS_FULL[name];
+    const abbr = MONTHS_ABBR[name];
+    const mo = full ?? abbr;
+    if (!mo) return null;
+    j++;
+    let y: number | null = null;
+    if (key(tokens[j]) === 'de' && yearOf(tokens[j + 1])) { y = yearOf(tokens[j + 1]); j += 2; }
+    else if (yearOf(tokens[j])) { y = yearOf(tokens[j]); j++; }
+    if (full === undefined && !linked && y === null) return null;
+    return { date: makeDate(Number(day[1]), mo, y, today), len: j - i };
   }
-  const mo = MONTHS[k];
-  if (mo && /^\d{1,2}(?:st|nd|rd|th)?$/.test(key(tokens[i + 1]))) {
+  const full = MONTHS_FULL[k];
+  const abbr = MONTHS_ABBR[k];
+  const dm = ORD.exec(key(tokens[i + 1]));
+  if ((full ?? abbr) && dm) {
     let j = i + 2;
     let y: number | null = null;
     if (yearOf(tokens[j])) { y = yearOf(tokens[j]); j++; }
-    return { date: makeDate(parseInt(key(tokens[i + 1]), 10), mo, y, today), len: j - i };
+    if (full === undefined && y === null) return null;
+    return { date: makeDate(Number(dm[1]), (full ?? abbr)!, y, today), len: j - i };
   }
   return null;
 }

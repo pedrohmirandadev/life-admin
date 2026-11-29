@@ -59,6 +59,7 @@ test('expense phrases', () => {
   assert.deepEqual(parseExpenseText('R$ 1.234,56 aluguel'), { amountMinor: 123456, accountId: 'acc_main', payee: 'aluguel' });
   assert.equal(parseExpenseText('50 reais no cartão de crédito padaria').accountId, 'acc_card');
   assert.equal(parseExpenseText('5 mercado.').payee, 'mercado');
+  assert.deepEqual(parseExpenseText('-45 mercado'), { amountMinor: 4500, accountId: 'acc_main', payee: 'mercado' });
   assert.equal(parseExpenseText('45,90 mercado.').payee, 'mercado');
   assert.deepEqual(parseExpenseText('débito 30 padaria'), { amountMinor: 3000, accountId: 'acc_main', payee: 'padaria' });
   assert.deepEqual(parseExpenseText('30 cartão débito padaria'), { amountMinor: 3000, accountId: 'acc_main', payee: 'padaria' });
@@ -96,13 +97,25 @@ test('reminder dates (today = Sunday 2026-11-29)', () => {
   assert.equal(parseReminderText('reunião sexta amanhã', today).date, '2026-11-30');
   assert.equal(parseReminderText('reunião sexta 15/12', today).date, '2026-12-15');
   // month names, pt and en
-  for (const t of ['pagar 15 de dezembro', 'pagar 15 dezembro', 'pay december 15', 'pay 15 dec', 'pagar dia 15 de dez']) {
+  for (const t of ['pagar 15 de dezembro', 'pagar 15 dezembro', 'pay december 15', 'pay 15 of dec', 'pagar dia 15 de dez']) {
     const r = parseReminderText(t, today);
     assert.equal(r.date, '2026-12-15', t);
     assert.ok(/^pagar$|^pay$/.test(r.title), `${t} → ${r.title}`);
   }
   assert.equal(parseReminderText('viagem 3 de março de 2027', today).date, '2027-03-03');
   assert.equal(parseReminderText('trip march 3', today).date, '2027-03-03');
+  // everyday words that look like month abbreviations must not steal the date
+  const tomorrow = '2026-11-30';
+  for (const t of ['set 10 alarms tomorrow', 'take 2 out of the freezer tomorrow', 'set 3 goals for 2027 tomorrow', 'pay 2 ago tomorrow', 'ligar 2 mar amanhã']) {
+    assert.equal(parseReminderText(t, today).date, tomorrow, t);
+  }
+  assert.equal(parseReminderText('set 3 goals for 2027 on monday', today).date, '2026-11-30');
+  assert.equal(parseReminderText('trip dec 15, 2027', today).date, '2027-12-15');
+  assert.equal(parseReminderText('pagar 10 de dez', today).date, '2026-12-10');
+  assert.equal(parseReminderText('pagar 1º de dezembro de 2027', today).date, '2027-12-01');
+  assert.equal(parseReminderText('festa 1ª dezembro', today).date, '2026-12-01');
+  assert.deepEqual(parseReminderText('comprar 1/2 kg de café amanhã', today),
+    { title: 'comprar 1/2 kg de café', date: tomorrow, matched: true });
   // invalid / past
   assert.throws(() => parseReminderText('x 29/02/2027', today), /exist/);
   assert.throws(() => parseReminderText('x 29/02', today), /exist/);
