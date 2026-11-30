@@ -154,7 +154,7 @@ test('done advances after_done, fixed and once', async () => {
   const m = await call('POST', `/api/upkeep/items/${monthly.id}/done`, { done_on: doneOn });
   assert.equal(m.data.item.next_due_date, '2026-02-28');
 
-  const ipva = (await call('POST', '/api/upkeep/items', { area: 'car', title: 'IPVA', schedule: 'fixed', fixed_rrule: 'FREQ=YEARLY;BYMONTH=1;BYMONTHDAY=20', next_due_date: '2026-01-20', is_renewal: 1 })).data.item;
+  const ipva = (await call('POST', '/api/upkeep/items', { area: 'car', asset_id: (await vehicle()).id, title: 'IPVA', schedule: 'fixed', fixed_rrule: 'FREQ=YEARLY;BYMONTH=1;BYMONTHDAY=20', next_due_date: '2026-01-20', is_renewal: 1 })).data.item;
   assert.equal(ipva.status, 'overdue');
   const f = await call('POST', `/api/upkeep/items/${ipva.id}/done`, { done_on: today });
   assert.ok(f.data.item.next_due_date > today && f.data.item.next_due_date.endsWith('-01-20'), f.data.item.next_due_date);
@@ -312,6 +312,75 @@ test('due list: overdue first, km-only included', async () => {
   assert.equal(items[2].due_km, 50000);
   assert.equal(items[2].status, 'due_soon');
   assert.equal(items[2].asset_name, 'Civic');
+});
+
+async function assetOf(id: string): Promise<Json> {
+  return (await call('GET', '/api/upkeep/assets')).data.assets.find((a: Json) => a.id === id);
+}
+
+test('odometer back-dating rules', async () => {
+  const car = await vehicle(50000);
+  const oil = (await call('POST', '/api/upkeep/items', { area: 'car', asset_id: car.id, title: 'Oil', schedule: 'after_done', interval_km: 10000 })).data.item;
+  // (a) implausible: 48 km a week ago
+  assert.equal((await call('POST', `/api/upkeep/items/${oil.id}/done`, { done_on: addDays(today, -7), odometer_km: 48 })).status, 400);
+  // (b) higher than the current reading, dated in the past
+  const b = await call('POST', `/api/upkeep/items/${oil.id}/done`, { done_on: addDays(today, -200), odometer_km: 52000 });
+  assert.equal(b.status, 400);
+  assert.match(b.data.error, /Odometer can't go down \(last reading 50000 km\)/);
+  // (c) odometer date moves backwards
+  assert.equal((await call('PUT', `/api/upkeep/assets/${car.id}/odometer`, { km: 52000, on: addDays(today, -400) })).status, 400);
+  const a = await assetOf(car.id);
+  assert.equal(a.odometer_km, 50000);
+  assert.equal(a.odometer_on, today);
+  assert.equal((await call('GET', `/api/upkeep/items/${oil.id}/log`)).data.log.length, 0);
+  // legit back-dated reading
+  const ok = await call('POST', `/api/upkeep/items/${oil.id}/done`, { done_on: addDays(today, -7), odometer_km: 47500 });
+  assert.equal(ok.status, 200, JSON.stringify(ok.data));
+  assert.equal(ok.data.item.next_due_km, 57500);
+  const after = await assetOf(car.id);
+  assert.equal(after.odometer_km, 50000);
+  assert.equal(after.odometer_on, today);
+  // below an already logged earlier reading is rejected
+  assert.equal((await call('POST', `/api/upkeep/items/${oil.id}/done`, { done_on: addDays(today, -3), odometer_km: 47000 })).status, 400);
+});
+
+test('item creation with odometer, area/asset kinds, repeat_on, lead days', async () => {
+  const car = await vehicle(50000);
+  const home = (await call('POST', '/api/upkeep/assets', { kind: 'home', name: 'Flat' })).data.asset;
+  const mk = (body: object) => call('POST', '/api/upkeep/items', { title: 'T', schedule: 'after_done', interval_months: 6, ...body });
+  assert.equal((await mk({ area: 'home', asset_id: home.id, odometer_km: 5 })).status, 400);
+  assert.equal((await mk({ area: 'car', asset_id: car.id, last_done_on: today, odometer_km: 40000 })).status, 400);
+  const good = await mk({ area: 'car', asset_id: car.id, interval_km: 10000, last_done_on: today, odometer_km: 51000 });
+  assert.equal(good.status, 201, JSON.stringify(good.data));
+  assert.equal(good.data.item.next_due_km, 61000);
+  assert.equal((await assetOf(car.id)).odometer_km, 51000);
+  assert.equal((await mk({ area: 'car', title: 'no asset' })).status, 400);
+  assert.equal((await mk({ area: 'car', asset_id: home.id })).status, 400);
+  assert.equal((await mk({ area: 'home', asset_id: car.id })).status, 400);
+  assert.equal((await mk({ area: 'health', asset_id: home.id })).status, 400);
+  const lead = await mk({ area: 'home', lead_days: 91 });
+  assert.equal(lead.status, 400);
+  assert.match(lead.data.error, /0 and 90/);
+  assert.equal((await call('POST', '/api/upkeep/templates/apply', { asset_id: car.id, items: [{ key: 'home.ac_filter' }] })).status, 400);
+
+  const once = (await mk({ area: 'home', schedule: 'once', interval_months: null, next_due_date: addDays(today, 2) })).data.item;
+  assert.equal((await call('POST', `/api/upkeep/items/${once.id}/done`, { done_on: today, repeat_on: today })).status, 400);
+  assert.equal((await call('POST', `/api/upkeep/items/${once.id}/done`, { done_on: addDays(today, -2), repeat_on: addDays(today, -1) })).status, 400);
+  assert.equal((await call('POST', `/api/upkeep/items/${once.id}/done`, { done_on: today, repeat_on: addDays(today, 1) })).status, 200);
+});
+
+test('29 Feb fixed dates, renewal templates need a date, editing a fixed date regenerates the rule', async () => {
+  const car = await vehicle();
+  assert.equal((await call('POST', '/api/upkeep/templates/apply', { asset_id: car.id, items: [{ key: 'car.insurance' }] })).status, 400);
+  assert.deepEqual((await call('POST', '/api/upkeep/templates/apply', { asset_id: car.id, items: [{ key: 'car.insurance', due_date: addDays(today, 90) }] })).data, { created: 1, skipped: 0 });
+  const r = await call('POST', '/api/upkeep/templates/apply', { asset_id: car.id, items: [{ key: 'car.ipva', due_date: '2028-02-29' }] });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const ipva = (await call('GET', '/api/upkeep/items?area=car')).data.items.find((i: Json) => i.template_key === 'car.ipva');
+  assert.equal(ipva.fixed_rrule, 'FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=-1');
+  const done = await call('POST', `/api/upkeep/items/${ipva.id}/done`, { done_on: today });
+  assert.equal(done.data.item.next_due_date, '2029-02-28');
+  const moved = await call('PUT', `/api/upkeep/items/${ipva.id}`, { next_due_date: '2029-03-15' });
+  assert.equal(moved.data.item.fixed_rrule, 'FREQ=YEARLY;BYMONTH=3;BYMONTHDAY=15');
 });
 
 test('km nudge ids are stable', async () => {

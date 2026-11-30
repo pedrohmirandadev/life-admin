@@ -4,9 +4,10 @@ import { Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { del, get } from '../../../lib/api';
 import { fmtDate } from '../../../lib/format';
+import { formatMoney } from '../../../lib/money';
 import type { UpkeepAsset, UpkeepItemView, UpkeepLogEntry } from '../../../shared/types';
 import { useApp } from '../../../components/app-context';
-import { Empty, ErrorCard, Group, Loading, PageHeader, Row, Section, useLoad, useMoney } from '../../../components/ui';
+import { Empty, ErrorCard, Group, Loading, PageHeader, Row, Section, useLoad } from '../../../components/ui';
 import { dueText, fmtKm, lastDoneText, StatusPill, useUpkeepActions } from '../shared';
 
 const SCHEDULE_TEXT = { after_done: 'Repeats after each time you do it', fixed: 'Same date every year', once: 'One-off' } as const;
@@ -14,8 +15,7 @@ const SCHEDULE_TEXT = { after_done: 'Repeats after each time you do it', fixed: 
 function ItemDetail() {
   const id = useSearchParams()?.get('id') ?? '';
   const router = useRouter();
-  const { today, toast, confirm } = useApp();
-  const m = useMoney();
+  const { today, toast, confirm, settings } = useApp();
   const { data, error, reload } = useLoad(async () => {
     const [{ item }, { log }, { assets }] = await Promise.all([
       get<{ item: UpkeepItemView }>(`/api/upkeep/items/${encodeURIComponent(id)}`),
@@ -55,7 +55,7 @@ function ItemDetail() {
         {log.length ? log.map((l) => (
           <Row key={l.id} title={fmtDate(l.done_on, { day: 'numeric', month: 'short', year: 'numeric' })}
             sub={[l.odometer_km !== null ? fmtKm(l.odometer_km) : null, l.notes].filter(Boolean).join(' · ') || undefined}
-            value={l.cost_minor !== null ? m.money(l.cost_minor) : undefined} />
+            value={l.cost_minor !== null ? formatMoney(l.cost_minor, l.currency ?? settings.currency, settings.locale) : undefined} />
         )) : <Empty>Not done yet.</Empty>}
       </Group>
 

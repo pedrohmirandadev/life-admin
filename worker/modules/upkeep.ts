@@ -4,7 +4,7 @@
 import { json, readJson, str, int, oneOf, badRequest, notFound, type Body } from '../core/http.ts';
 import { all, first, run, changes, newId, nowIso } from '../core/db.ts';
 import { isValidDate, todayIn, addDays, addMonthsClamp, diffDays, parseDate } from '../core/dates.ts';
-import { expand } from '../core/recurrence.ts';
+import { expand, yearlyOn } from '../core/recurrence.ts';
 import { makeItem, collectItems, nineAm, type TimedItemProvider } from '../core/timed-items.ts';
 import type { NudgeProvider } from '../core/nudges.ts';
 import type { Router } from '../core/router.ts';
@@ -52,6 +52,27 @@ async function loadAsset(env: Env, id: string): Promise<UpkeepAsset> {
   const a = await first<UpkeepAsset>(env, 'SELECT * FROM upkeep_assets WHERE id = ?', id);
   if (!a) throw notFound('Vehicle or home not found');
   return a;
+}
+
+/**
+ * Checks an odometer reading taken on `on` against the asset. Returns true when it is the newest reading
+ * (so the asset should be updated). A back-dated reading must sit between the highest logged reading up to
+ * that day and the current reading, at a plausible pace, and never changes the asset.
+ */
+async function checkReading(env: Env, asset: UpkeepAsset, km: number, on: ISODate): Promise<boolean> {
+  const last = asset.odometer_km;
+  if (last === null) return true;
+  const err = badRequest(`Odometer can't go down (last reading ${last} km)`);
+  if (!asset.odometer_on || on >= asset.odometer_on) {
+    if (km < last) throw err;
+    return true;
+  }
+  if (km > last) throw err;
+  const row = await first<{ m: number | null }>(env,
+    'SELECT MAX(l.odometer_km) AS m FROM upkeep_log l JOIN upkeep_items i ON i.id = l.item_id WHERE i.asset_id = ? AND l.done_on <= ?', asset.id, on);
+  if (row?.m != null && km < row.m) throw err;
+  if (last - km > 2000 * diffDays(on, asset.odometer_on)) throw err;
+  return false;
 }
 
 // ---- body parsing --------------------------------------------------------------
@@ -102,7 +123,7 @@ function parseItem(b: Body, base?: UpkeepItem): ItemFields {
   if (has('fixed_rrule')) f.fixed_rrule = str(b, 'fixed_rrule', { required: false, max: 200 });
   if (has('next_due_date')) f.next_due_date = optDate(b, 'next_due_date');
   if (has('next_due_km')) f.next_due_km = int(b, 'next_due_km', { required: false, min: 0, max: 10_000_000 });
-  if (has('lead_days')) f.lead_days = int(b, 'lead_days', { required: false, min: -1000, max: 1000 }) ?? 14;
+  if (has('lead_days')) f.lead_days = int(b, 'lead_days', { required: false, min: 0, max: 90 }) ?? 14;
   if (has('show_details')) f.show_details = flag(b, 'show_details', 0);
   if (has('notes')) f.notes = str(b, 'notes', { required: false, max: 1000 });
   return f;
@@ -116,6 +137,8 @@ async function checkItem(env: Env, f: ItemFields): Promise<void> {
     if (!a) throw badRequest('Vehicle or home not found');
     assetKind = a.kind;
   }
+  if (f.area === 'car' && assetKind !== 'vehicle') throw badRequest('Car items need a vehicle');
+  if (f.area === 'home' && assetKind === 'vehicle') throw badRequest('Home items cannot be linked to a vehicle');
   if (f.person_id && !(await first(env, 'SELECT id FROM people WHERE id = ?', f.person_id))) throw badRequest('Person not found');
   const err = validateItem({ ...f, asset_kind: assetKind });
   if (err) throw badRequest(err);
@@ -135,6 +158,11 @@ async function insertItem(env: Env, settings: Settings, f: ItemFields, lastDoneO
   const asset = f.asset_id ? await first<UpkeepAsset>(env, 'SELECT * FROM upkeep_assets WHERE id = ?', f.asset_id) : null;
   const odo = odometerKm ?? asset?.odometer_km ?? null;
   if (lastDoneOn && lastDoneOn > today) throw badRequest("Done date can't be in the future");
+  let newest = false;
+  if (odometerKm !== null) {
+    if (!asset || asset.kind !== 'vehicle') throw badRequest('Only a vehicle has an odometer');
+    newest = await checkReading(env, asset, odometerKm, lastDoneOn ?? today);
+  }
 
   if (f.schedule === 'after_done') {
     if (lastDoneOn) {
@@ -156,6 +184,9 @@ async function insertItem(env: Env, settings: Settings, f: ItemFields, lastDoneO
   if (lastDoneOn) {
     await run(env, 'INSERT INTO upkeep_log (id, item_id, done_on, odometer_km, cost_minor, currency, notes, created_at) VALUES (?, ?, ?, ?, NULL, NULL, NULL, ?)',
       newId(), id, lastDoneOn, odometerKm, now);
+  }
+  if (asset && odometerKm !== null && newest && (asset.odometer_km === null || odometerKm > asset.odometer_km)) {
+    await run(env, 'UPDATE upkeep_assets SET odometer_km = ?, odometer_on = ?, updated_at = ? WHERE id = ?', odometerKm, lastDoneOn ?? today, now, asset.id);
   }
   return id;
 }
@@ -214,7 +245,8 @@ export function register(router: Router, providers: TimedItemProvider[]): void {
     const on = optDate(b, 'on') ?? today;
     if (on > today) throw badRequest("Reading date can't be in the future");
     if (asset.kind !== 'vehicle') throw badRequest('Only a vehicle has an odometer');
-    if (asset.odometer_km !== null && km < asset.odometer_km) throw badRequest(`Odometer can't go down (last reading ${asset.odometer_km} km)`);
+    if (asset.odometer_on && on < asset.odometer_on) throw badRequest(`Reading date can't be earlier than the last reading (${asset.odometer_on})`);
+    await checkReading(env, asset, km, on);
     await run(env, 'UPDATE upkeep_assets SET odometer_km = ?, odometer_on = ?, updated_at = ? WHERE id = ?', km, on, nowIso(), asset.id);
     return json({ asset: await loadAsset(env, asset.id) });
   });
@@ -246,6 +278,10 @@ export function register(router: Router, providers: TimedItemProvider[]): void {
     const base = await loadRow(env, params.id!);
     const b = await readJson(request);
     const f = parseItem(b, base);
+    if (f.schedule === 'fixed' && f.next_due_date && f.next_due_date !== base.next_due_date && !('fixed_rrule' in b)) {
+      const d = parseDate(f.next_due_date);
+      f.fixed_rrule = yearlyOn(d.m, d.d);
+    }
     await checkItem(env, f);
     let archived = base.archived_at;
     if ('archived' in b) archived = flag(b, 'archived', 0) ? (base.archived_at ?? nowIso()) : null;
@@ -280,19 +316,19 @@ export function register(router: Router, providers: TimedItemProvider[]): void {
     const notes = str(b, 'notes', { required: false, max: 1000 });
     const repeatOn = optDate(b, 'repeat_on');
     if (repeatOn && item.schedule !== 'once') throw badRequest('Only one-off items can repeat on a new date');
+    if (repeatOn && (repeatOn <= doneOn || repeatOn < today)) throw badRequest('Repeat date must be after the done date and not in the past');
 
     const asset = item.asset_id ? await first<UpkeepAsset>(env, 'SELECT * FROM upkeep_assets WHERE id = ?', item.asset_id) : null;
+    let newest = false;
     if (km !== null) {
       if (!asset || asset.kind !== 'vehicle') throw badRequest('Only a vehicle has an odometer');
-      if (asset.odometer_km !== null && km < asset.odometer_km && (!asset.odometer_on || doneOn >= asset.odometer_on)) {
-        throw badRequest(`Odometer can't go down (last reading ${asset.odometer_km} km)`);
-      }
+      newest = await checkReading(env, asset, km, doneOn);
     }
 
     const latest = item.last_done_on;
     const earlier = !!latest && doneOn < latest;
     let nextDate = item.next_due_date, nextKm = item.next_due_km, archivedAt: string | null = null;
-    if (!earlier) {
+    if (!earlier || item.schedule === 'once') {
       if (item.schedule === 'after_done') {
         const adv = advanceAfterDone(item, doneOn, km ?? asset?.odometer_km ?? null);
         // a missing limit on either side keeps what is there instead of erasing it
@@ -319,7 +355,7 @@ export function register(router: Router, providers: TimedItemProvider[]): void {
       logId, item.id, doneOn, km, cost, cost === null ? null : settings.currency, notes, now);
     await run(env, 'UPDATE upkeep_items SET next_due_date = ?, next_due_km = ?, archived_at = ?, updated_at = ? WHERE id = ?',
       nextDate, nextKm, archivedAt, now, item.id);
-    if (asset && km !== null && (asset.odometer_km === null || km > asset.odometer_km)) {
+    if (asset && km !== null && newest && (asset.odometer_km === null || km > asset.odometer_km)) {
       await run(env, 'UPDATE upkeep_assets SET odometer_km = ?, odometer_on = ?, updated_at = ? WHERE id = ?', km, doneOn, now, asset.id);
     }
     return json({
@@ -365,7 +401,9 @@ export function register(router: Router, providers: TimedItemProvider[]): void {
         }
         if (!due) throw badRequest(`"${tpl.title}" needs a due date`);
         const p = parseDate(due);
-        rrule = `FREQ=YEARLY;BYMONTH=${p.m};BYMONTHDAY=${p.m === 2 && p.d === 29 ? 28 : p.d}`;
+        rrule = yearlyOn(p.m, p.d);
+      } else if (tpl.is_renewal && !due) {
+        throw badRequest(`"${tpl.title}" needs its real expiry date`);
       } else if (tpl.schedule === 'once' && !due) {
         throw badRequest(`"${tpl.title}" needs a due date`);
       }

@@ -132,7 +132,7 @@ export function useUpkeepActions(reload: () => void) {
         let fixed_rrule: string | null = null;
         if (schedule === 'fixed') {
           const [, m, d] = due.split('-').map(Number);
-          fixed_rrule = `FREQ=YEARLY;BYMONTH=${m};BYMONTHDAY=${m === 2 && d === 29 ? 28 : d}`;
+          fixed_rrule = m === 2 && d === 29 ? 'FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=-1' : `FREQ=YEARLY;BYMONTH=${m};BYMONTHDAY=${d}`;
         }
         await post('/api/upkeep/items', {
           area, title: str(v.title), schedule, fixed_rrule,
