@@ -1,0 +1,29 @@
+# Every push and pull request: type-check, tests and a production build.
+# Deploys are done by Cloudflare Workers Builds (connected to this repo, production branch main):
+#   build command:  npm run check && npm run build
+#   deploy command: npx wrangler d1 migrations apply life-admin --remote && npx wrangler deploy
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - name: Production build (static export)
+        run: npx next build
