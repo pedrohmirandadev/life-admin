@@ -112,23 +112,70 @@ test('challenge is single-use', async () => {
   assert.ok(!again.res.headers.get('set-cookie'));
 });
 
-test('expired challenge -> 401', async () => {
+async function forgeToken(challenge: string, expiresAt: number): Promise<string> {
+  const payload = `${challenge}.${expiresAt}`;
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(env.SESSION_SECRET!), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const mac = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode('webauthn-login:' + payload));
+  return `${b64u(new TextEncoder().encode(payload))}.${b64u(mac)}`;
+}
+const verifyBody = async (a: Authenticator, challenge_id: string, challenge: string, signCount: number) =>
+  ({ challenge_id, credential: await assertionCredential(a, challenge, { signCount }) });
+
+test('expired login token -> 401 (even with a valid signature and a valid assertion)', async () => {
   const { a } = await addPasskey('expiry');
-  const o = await api('POST', '/api/login/passkey/options', {}, '');
-  await env.DB.prepare('UPDATE webauthn_challenges SET expires_at = ? WHERE id = ?').bind(Date.now() - 1, o.data.challenge_id).run();
-  const r = await api('POST', '/api/login/passkey/verify', { challenge_id: o.data.challenge_id, credential: await assertionCredential(a, o.data.options.challenge, { signCount: 60 }) }, '');
-  assert.equal(r.status, 401);
+  const token = await forgeToken('expiredchallenge', Date.now() - 1);
+  assert.equal((await api('POST', '/api/login/passkey/verify', await verifyBody(a, token, 'expiredchallenge', 60), '')).status, 401);
+  const live = await forgeToken('livechallenge', Date.now() + 60_000);
+  assert.equal((await api('POST', '/api/login/passkey/verify', await verifyBody(a, live, 'livechallenge', 61), '')).status, 200);
 });
 
-test('challenges last 5 minutes and expired rows are purged on the next options call', async () => {
+test('tampered login token -> 401', async () => {
+  const { a } = await addPasskey('tamper-token');
   const o = await api('POST', '/api/login/passkey/options', {}, '');
-  const row = await env.DB.prepare('SELECT expires_at FROM webauthn_challenges WHERE id = ?').bind(o.data.challenge_id).first<{ expires_at: number }>();
-  const ttl = row!.expires_at - Date.now();
+  const [pl, mac] = (o.data.challenge_id as string).split('.');
+  const bad = [
+    `${pl}.${mac!.slice(0, -2)}AA`,
+    `${b64u(new TextEncoder().encode(`${o.data.options.challenge}.${Date.now() + 3_600_000}`))}.${mac}`, // extended expiry
+    `${pl}`, `${pl}.${mac}.x`, '', 'a.b',
+  ];
+  for (const t of bad) assert.equal((await api('POST', '/api/login/passkey/verify', await verifyBody(a, t, o.data.options.challenge, 70), '')).status, 401, t);
+  assert.equal((await api('POST', '/api/login/passkey/verify', await verifyBody(a, o.data.challenge_id, o.data.options.challenge, 70), '')).status, 200);
+});
+
+test('login options write nothing to D1; the token lasts 5 minutes', async () => {
+  const count = async () => (await env.DB.prepare('SELECT COUNT(*) AS n FROM webauthn_challenges').first<{ n: number }>())!.n;
+  const before = await count();
+  const o = await api('POST', '/api/login/passkey/options', {}, '');
+  for (let i = 0; i < 100; i++) await api('POST', '/api/login/passkey/options', {}, '');
+  assert.equal(await count(), before);
+  const payload = new TextDecoder().decode(unb(o.data.challenge_id.split('.')[0]));
+  const ttl = Number(payload.split('.')[1]) - Date.now();
   assert.ok(ttl > 4.9 * 60_000 && ttl <= 5 * 60_000, String(ttl));
-  await env.DB.prepare('UPDATE webauthn_challenges SET expires_at = 1 WHERE id = ?').bind(o.data.challenge_id).run();
-  await api('POST', '/api/login/passkey/options', {}, '');
-  const gone = await env.DB.prepare('SELECT id FROM webauthn_challenges WHERE id = ?').bind(o.data.challenge_id).first();
-  assert.equal(gone, null);
+});
+
+test('100 options calls do not break a prepared login; replay of a used token fails; used markers are purged', async () => {
+  const { a } = await addPasskey('prepared');
+  const prepared = await api('POST', '/api/login/passkey/options', {}, '');
+  for (let i = 0; i < 100; i++) await api('POST', '/api/login/passkey/options', {}, '');
+  await env.DB.prepare("INSERT INTO webauthn_challenges (id, challenge, purpose, expires_at) VALUES ('used:old', 'old', 'login_used', 1)").run();
+  const body = await verifyBody(a, prepared.data.challenge_id, prepared.data.options.challenge, 80);
+  assert.equal((await api('POST', '/api/login/passkey/verify', body, '')).status, 200);
+  assert.equal((await api('POST', '/api/login/passkey/verify', body, '')).status, 401);
+  const rows = await env.DB.prepare("SELECT id FROM webauthn_challenges WHERE purpose = 'login_used'").all<{ id: string }>();
+  const ids = (rows.results ?? []).map((r) => r.id);
+  assert.ok(!ids.includes('used:old'), 'expired marker purged');
+  assert.equal(ids.filter((i) => i === `used:${prepared.data.options.challenge}`).length, 1);
+});
+
+test('a failed assertion does not burn the token (no writes before the signature verifies)', async () => {
+  const { a } = await addPasskey('noburn');
+  const used = async () => (await env.DB.prepare("SELECT COUNT(*) AS n FROM webauthn_challenges WHERE purpose = 'login_used'").first<{ n: number }>())!.n;
+  const before = await used();
+  const o = await api('POST', '/api/login/passkey/options', {}, '');
+  const bad = await verifyBody(a, o.data.challenge_id, o.data.options.challenge, 90);
+  bad.credential.response.signature = bad.credential.response.signature.slice(0, -4) + 'AAAA';
+  assert.equal((await api('POST', '/api/login/passkey/verify', bad, '')).status, 401);
+  assert.equal(await used(), before);
 });
 
 test('register requires session (401 without a cookie, 401 locked when idle)', async () => {
@@ -270,11 +317,4 @@ test('malformed login bodies get the same 401 as any other failure', async () =>
     assert.equal(res!.status, 401);
     assert.equal((await res!.json() as { error: string }).error, 'Face ID sign-in failed');
   }
-});
-
-test('live login challenges are capped at 20 (oldest dropped)', async () => {
-  for (let i = 0; i < 26; i++) await api('POST', '/api/login/passkey/options', {}, '');
-  const n = await env.DB.prepare("SELECT COUNT(*) AS n FROM webauthn_challenges WHERE purpose = 'login'").first<{ n: number }>();
-  assert.ok(n!.n <= 20, String(n!.n));
-  assert.ok(n!.n >= 15);
 });
