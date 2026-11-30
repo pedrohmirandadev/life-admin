@@ -150,6 +150,11 @@ export async function handle(request: Request, env: Env): Promise<Response> {
     return new Response('Not found', { status: 404 });
   } catch (err) {
     if (err instanceof HttpError) return json({ error: err.message, details: err.details }, err.status);
+    // Code deployed before its D1 migrations: say so instead of a generic 500 on every request.
+    if (err instanceof Error && /no such (table|column)/i.test(err.message)) {
+      console.error('Database schema is behind the code');
+      return json({ error: 'The database needs updating. Run: npx wrangler d1 migrations apply life-admin --remote' }, 503);
+    }
     console.error('Unhandled error', err instanceof Error ? err.message : 'unknown');
     return json({ error: 'Something went wrong on the server' }, 500);
   }

@@ -3,7 +3,7 @@
   "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Personal money, house goal, document vault, reminders and gifts — synced to Apple Calendar. Next.js + TypeScript, runs free on Cloudflare.",
+  "description": "Personal money, house goal, document vault, reminders and gifts \u2014 synced to Apple Calendar. Next.js + TypeScript, runs free on Cloudflare.",
   "scripts": {
     "dev": "node scripts/dev.ts",
     "api": "node scripts/api-server.ts",
@@ -15,7 +15,7 @@
     "cf:dev": "next build && wrangler dev",
     "db:migrate:local": "wrangler d1 migrations apply life-admin --local",
     "db:migrate": "wrangler d1 migrations apply life-admin --remote",
-    "deploy": "next build && wrangler deploy"
+    "deploy": "next build && wrangler d1 migrations apply life-admin --remote && wrangler deploy"
   },
   "engines": {
     "node": ">=22.18"

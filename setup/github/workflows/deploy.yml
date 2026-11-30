@@ -55,8 +55,6 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      # Migrations first, so the new Worker never runs against an old schema.
-      - name: Apply D1 migrations
-        run: npx wrangler d1 migrations apply life-admin --remote
-      - name: Build and deploy
+      # `npm run deploy` = build → apply D1 migrations → deploy, so the new Worker never runs on an old schema.
+      - name: Build, migrate and deploy
         run: npm run deploy
