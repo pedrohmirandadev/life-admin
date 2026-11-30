@@ -10,6 +10,8 @@ import { createD1, applyMigrations, createR2 } from '../scripts/shims.ts';
 import * as upkeep from '../worker/modules/upkeep.ts';
 import * as gifts from '../worker/modules/gifts.ts';
 import * as vault from '../worker/modules/vault.ts';
+import { TEMPLATES } from '../worker/modules/upkeep-templates.ts';
+import { templateApplyItems, templateDefaultChecked } from '../app/upkeep/template-payload.ts';
 import type { Env } from '../worker/env.ts';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -326,7 +328,7 @@ test('odometer back-dating rules', async () => {
   // (b) higher than the current reading, dated in the past
   const b = await call('POST', `/api/upkeep/items/${oil.id}/done`, { done_on: addDays(today, -200), odometer_km: 52000 });
   assert.equal(b.status, 400);
-  assert.match(b.data.error, /Odometer can't go down \(last reading 50000 km\)/);
+  assert.match(b.data.error, /can't be higher than 50000 km/);
   // (c) odometer date moves backwards
   assert.equal((await call('PUT', `/api/upkeep/assets/${car.id}/odometer`, { km: 52000, on: addDays(today, -400) })).status, 400);
   const a = await assetOf(car.id);
@@ -381,6 +383,42 @@ test('29 Feb fixed dates, renewal templates need a date, editing a fixed date re
   assert.equal(done.data.item.next_due_date, '2029-02-28');
   const moved = await call('PUT', `/api/upkeep/items/${ipva.id}`, { next_due_date: '2029-03-15' });
   assert.equal(moved.data.item.fixed_rrule, 'FREQ=YEARLY;BYMONTH=3;BYMONTHDAY=15');
+});
+
+test('template checklist defaults apply cleanly in every area', async () => {
+  const car = await vehicle();
+  const home = (await call('POST', '/api/upkeep/assets', { kind: 'home', name: 'Flat' })).data.asset;
+  const ana = await person();
+  for (const [area, link] of [['home', { asset_id: home.id }], ['car', { asset_id: car.id }], ['health', { person_id: ana.id }]] as const) {
+    const list = TEMPLATES.filter((t) => t.area === area);
+    const checked = Object.fromEntries(list.map((t) => [t.key, templateDefaultChecked(t)]));
+    const items = templateApplyItems(list, checked, {});
+    assert.ok(items.length > 0);
+    assert.ok(!items.some((i) => TEMPLATES.find((t) => t.key === i.key)!.is_renewal), 'renewals are unticked by default');
+    const r = await call('POST', '/api/upkeep/templates/apply', { ...link, items });
+    assert.equal(r.status, 200, `${area}: ${JSON.stringify(r.data)}`);
+    assert.equal(r.data.created, items.length);
+  }
+  // ticking a renewal with its date sends due_date, not last_done_on
+  const ins = TEMPLATES.filter((t) => t.key === 'car.insurance' || t.key === 'car.oil');
+  const date = addDays(today, 120);
+  const payload = templateApplyItems(ins, { 'car.insurance': true, 'car.oil': true }, { 'car.insurance': date, 'car.oil': addDays(today, -10) });
+  assert.deepEqual(payload, [{ key: 'car.oil', last_done_on: addDays(today, -10) }, { key: 'car.insurance', due_date: date }].sort((a, b) => ins.findIndex((t) => t.key === a.key) - ins.findIndex((t) => t.key === b.key)));
+  assert.equal((await call('POST', '/api/upkeep/templates/apply', { asset_id: car.id, items: payload })).data.created, 1);
+  const insItem = (await call('GET', '/api/upkeep/items?area=car')).data.items.find((i: Json) => i.template_key === 'car.insurance');
+  assert.equal(insItem.next_due_date, date);
+});
+
+test('back-dated reading must also stay below later logged readings', async () => {
+  const car = await vehicle(50000);
+  const oil = (await call('POST', '/api/upkeep/items', { area: 'car', asset_id: car.id, title: 'Oil', schedule: 'after_done', interval_km: 10000 })).data.item;
+  assert.equal((await call('POST', `/api/upkeep/items/${oil.id}/done`, { done_on: addDays(today, -10), odometer_km: 45000 })).status, 200);
+  const r = await call('POST', `/api/upkeep/items/${oil.id}/done`, { done_on: addDays(today, -20), odometer_km: 49000 });
+  assert.equal(r.status, 400);
+  assert.match(r.data.error, /can't be higher than 45000 km/);
+  const high = await call('POST', `/api/upkeep/items/${oil.id}/done`, { done_on: addDays(today, -20), odometer_km: 51000 });
+  assert.match(high.data.error, /A reading from before .* can't be higher than 50000 km/);
+  assert.equal((await call('POST', `/api/upkeep/items/${oil.id}/done`, { done_on: addDays(today, -20), odometer_km: 44000 })).status, 200);
 });
 
 test('km nudge ids are stable', async () => {

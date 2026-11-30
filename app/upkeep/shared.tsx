@@ -7,6 +7,7 @@ import type { DueStatus, Person, UpkeepArea, UpkeepAsset, UpkeepItemView, Upkeep
 import { useApp } from '../../components/app-context';
 import { str, type Field } from '../../components/FormDialog';
 import { Chip } from '../../components/ui';
+import { templateApplyItems, templateDateLabel, templateDefaultChecked } from './template-payload';
 
 export const AREA_LABEL: Record<UpkeepArea, string> = { home: 'Home', car: 'Car', health: 'Health', other: 'Other' };
 
@@ -160,12 +161,8 @@ export function useUpkeepActions(reload: () => void) {
         : { name: 'asset_id', label: area === 'car' ? 'Vehicle' : 'Home', type: 'select', value: assets[0]!.id, options: assets.map((a) => ({ value: a.id, label: a.name })) },
     ];
     for (const t of list) {
-      const needsDate = t.schedule === 'once' || (t.schedule === 'fixed' && !t.fixed_month);
-      fields.push({ name: `use:${t.key}`, label: t.title, type: 'checkbox', value: !needsDate });
-      fields.push({
-        name: `date:${t.key}`, type: 'date',
-        label: `${t.title}: ${t.schedule === 'after_done' ? 'last done (optional)' : needsDate ? 'due date (required)' : 'due date (optional)'}`,
-      });
+      fields.push({ name: `use:${t.key}`, label: t.title, type: 'checkbox', value: templateDefaultChecked(t) });
+      fields.push({ name: `date:${t.key}`, type: 'date', label: templateDateLabel(t) });
     }
     openForm({
       title: 'Start from templates',
@@ -173,10 +170,9 @@ export function useUpkeepActions(reload: () => void) {
       submitLabel: 'Add selected',
       fields,
       onSubmit: async (v) => {
-        const items = list.filter((t) => v[`use:${t.key}`]).map((t) => {
-          const d = str(v[`date:${t.key}`]);
-          return { key: t.key, ...(d ? (t.schedule === 'after_done' ? { last_done_on: d } : { due_date: d }) : {}) };
-        });
+        const items = templateApplyItems(list,
+          Object.fromEntries(list.map((t) => [t.key, !!v[`use:${t.key}`]])),
+          Object.fromEntries(list.map((t) => [t.key, str(v[`date:${t.key}`])])));
         if (!items.length) throw new Error('Tick at least one item');
         const r = await post<{ created: number; skipped: number }>('/api/upkeep/templates/apply', {
           items, ...(health ? { person_id: str(v.person_id) || undefined } : { asset_id: str(v.asset_id) }),

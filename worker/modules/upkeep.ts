@@ -67,10 +67,13 @@ async function checkReading(env: Env, asset: UpkeepAsset, km: number, on: ISODat
     if (km < last) throw err;
     return true;
   }
-  if (km > last) throw err;
+  if (km > last) throw badRequest(`A reading from before ${asset.odometer_on} can't be higher than ${last} km`);
   const row = await first<{ m: number | null }>(env,
     'SELECT MAX(l.odometer_km) AS m FROM upkeep_log l JOIN upkeep_items i ON i.id = l.item_id WHERE i.asset_id = ? AND l.done_on <= ?', asset.id, on);
   if (row?.m != null && km < row.m) throw err;
+  const hi = await first<{ m: number | null }>(env,
+    'SELECT MIN(l.odometer_km) AS m FROM upkeep_log l JOIN upkeep_items i ON i.id = l.item_id WHERE i.asset_id = ? AND l.done_on > ? AND l.odometer_km IS NOT NULL', asset.id, on);
+  if (hi?.m != null && km > hi.m) throw badRequest(`A reading from before ${on} can't be higher than ${hi.m} km`);
   if (last - km > 2000 * diffDays(on, asset.odometer_on)) throw err;
   return false;
 }
