@@ -3,7 +3,7 @@
 // Nothing here logs credential material.
 
 import { json, readJson, str, bool, badRequest, notFound, HttpError, type Body } from '../core/http.ts';
-import { all, first, run, newId, nowIso } from '../core/db.ts';
+import { all, first, run, changes, newId, nowIso } from '../core/db.ts';
 import { assertConfigured, createSessionCookie, sessionState } from '../core/auth.ts';
 import type { Router, Handler } from '../core/router.ts';
 import type { Env } from '../env.ts';
@@ -12,7 +12,6 @@ import { b64urlDecode, b64urlEncode, verifyAssertion, verifyRegistration } from 
 
 const CHALLENGE_TTL_MS = 5 * 60_000;
 const FAIL_DELAY_MS = 400;
-const MAX_LOGIN_CHALLENGES = 20;
 const userId = async (): Promise<string> =>
   b64urlEncode(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('life-admin-single-user')));
 
@@ -29,26 +28,61 @@ const info = (r: PasskeyRow): PasskeyInfo => ({
 
 const origins = (env: Env, url: URL): string[] => [url.origin, env.DEV_ALLOWED_ORIGIN].filter((o): o is string => !!o);
 
-async function newChallenge(env: Env, purpose: 'register' | 'login'): Promise<{ id: string; challenge: string }> {
+async function newChallenge(env: Env, purpose: 'register'): Promise<{ id: string; challenge: string }> {
   await run(env, 'DELETE FROM webauthn_challenges WHERE expires_at < ?', Date.now());
-  if (purpose === 'login') {
-    // Public endpoint: cap live login challenges to bound the table size (each call still writes a couple of rows).
-    await run(env, `DELETE FROM webauthn_challenges WHERE purpose = 'login' AND id IN
-      (SELECT id FROM webauthn_challenges WHERE purpose = 'login' ORDER BY expires_at DESC LIMIT -1 OFFSET ?)`, MAX_LOGIN_CHALLENGES - 1);
-  }
   const id = newId();
   const challenge = b64urlEncode(crypto.getRandomValues(new Uint8Array(32)));
   await run(env, 'INSERT INTO webauthn_challenges (id, challenge, purpose, expires_at) VALUES (?, ?, ?, ?)', id, challenge, purpose, Date.now() + CHALLENGE_TTL_MS);
   return { id, challenge };
 }
 
-/** Single use: the row is deleted whether or not the caller then succeeds. Null when unknown, expired or the wrong purpose. */
-async function consumeChallenge(env: Env, id: unknown, purpose: 'register' | 'login'): Promise<string | null> {
+/** Registration challenges (session required): single use, the row is deleted whether or not the caller then succeeds. */
+async function consumeChallenge(env: Env, id: unknown, purpose: 'register'): Promise<string | null> {
   if (typeof id !== 'string' || id.length > 64) return null;
-  const row = await first<{ challenge: string; purpose: string; expires_at: number }>(env,
-    'DELETE FROM webauthn_challenges WHERE id = ? RETURNING challenge, purpose, expires_at', id);
-  if (!row || row.purpose !== purpose || row.expires_at < Date.now()) return null;
+  const row = await first<{ challenge: string; expires_at: number }>(env,
+    'DELETE FROM webauthn_challenges WHERE id = ? AND purpose = ? RETURNING challenge, expires_at', id, purpose);
+  if (!row || row.expires_at < Date.now()) return null;
   return row.challenge;
+}
+
+// ---- login challenges are stateless: the public options endpoint writes nothing to D1 -------------
+// challenge_id = base64url("<challenge>.<expiresAtMs>") + "." + base64url(HMAC-SHA256(SESSION_SECRET, "webauthn-login:" + payload))
+const LOGIN_TAG = 'webauthn-login:';
+
+async function loginMac(env: Env, payload: string): Promise<string> {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(env.SESSION_SECRET ?? ''), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return b64urlEncode(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(LOGIN_TAG + payload)));
+}
+
+async function issueLoginChallenge(env: Env): Promise<{ id: string; challenge: string }> {
+  const challenge = b64urlEncode(crypto.getRandomValues(new Uint8Array(32)));
+  const payload = `${challenge}.${Date.now() + CHALLENGE_TTL_MS}`;
+  return { id: `${b64urlEncode(new TextEncoder().encode(payload))}.${await loginMac(env, payload)}`, challenge };
+}
+
+/** The challenge inside a valid, unexpired token; null otherwise. Constant-time MAC compare. */
+async function openLoginChallenge(env: Env, token: unknown): Promise<{ challenge: string; expiresAt: number } | null> {
+  if (typeof token !== 'string' || token.length > 300) return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  let payload: string;
+  try { payload = new TextDecoder().decode(b64urlDecode(parts[0]!)); } catch { return null; }
+  const expected = new TextEncoder().encode(await loginMac(env, payload)), given = new TextEncoder().encode(parts[1]!);
+  let diff = expected.length ^ given.length;
+  for (let i = 0; i < Math.min(expected.length, given.length); i++) diff |= expected[i]! ^ given[i]!;
+  if (diff !== 0) return null;
+  const dot = payload.lastIndexOf('.');
+  const expiresAt = Number(payload.slice(dot + 1));
+  if (dot < 1 || !Number.isSafeInteger(expiresAt) || expiresAt < Date.now() || expiresAt - Date.now() > CHALLENGE_TTL_MS + 60_000) return null;
+  return { challenge: payload.slice(0, dot), expiresAt };
+}
+
+/** Single use, enforced only after the assertion verified, so unauthenticated callers can never cause writes. */
+async function markLoginChallengeUsed(env: Env, challenge: string, expiresAt: number): Promise<boolean> {
+  await run(env, "DELETE FROM webauthn_challenges WHERE purpose = 'login_used' AND expires_at < ?", Date.now());
+  const r = await run(env, "INSERT INTO webauthn_challenges (id, challenge, purpose, expires_at) VALUES (?, ?, 'login_used', ?) ON CONFLICT(id) DO NOTHING",
+    `used:${challenge}`, challenge, expiresAt);
+  return changes(r) === 1;
 }
 
 function credentialResponse(b: Body): { id: string; response: Record<string, string> } {
@@ -156,23 +190,24 @@ export async function handlePublic(request: Request, env: Env, url: URL): Promis
   assertConfigured(env);
 
   if (url.pathname === '/api/login/passkey/options') {
-    const { id, challenge } = await newChallenge(env, 'login');
+    const { id, challenge } = await issueLoginChallenge(env);
     return json({ challenge_id: id, options: { challenge, rpId: url.hostname, userVerification: 'required', timeout: 60_000 } });
   }
 
   try {
     const b = await readJson(request, 50_000);
     const { id: credId, response } = credentialResponse(b);
-    const challenge = await consumeChallenge(env, b.challenge_id, 'login');
-    if (!challenge) return await failed();
+    const opened = await openLoginChallenge(env, b.challenge_id);
+    if (!opened) return await failed();
     const row = await first<PasskeyRow>(env, 'SELECT * FROM passkeys WHERE credential_id = ?', credId);
     if (!row) return await failed();
     b64urlDecode(credId);
     const v = await verifyAssertion({
       authenticatorData: response.authenticatorData ?? '', clientDataJSON: response.clientDataJSON ?? '', signature: response.signature ?? '',
-      expectedChallenge: challenge, expectedOrigins: origins(env, url), rpId: url.hostname,
+      expectedChallenge: opened.challenge, expectedOrigins: origins(env, url), rpId: url.hostname,
       jwk: JSON.parse(row.public_key_jwk) as JsonWebKey, alg: row.alg as -7 | -257, storedSignCount: row.sign_count,
     });
+    if (!(await markLoginChallengeUsed(env, opened.challenge, opened.expiresAt))) return await failed(); // replay
     // Keep the highest counter seen (some authenticators report 0 forever).
     await run(env, 'UPDATE passkeys SET sign_count = ?, last_used_at = ? WHERE id = ?', Math.max(v.signCount, row.sign_count), nowIso(), row.id);
     return json({ ok: true }, 200, { 'set-cookie': await createSessionCookie(env, url) });
