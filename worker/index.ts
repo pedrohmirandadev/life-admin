@@ -118,7 +118,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   if (url.pathname === '/api/session') {
     const settings = await getSettings(env);
     const state = await sessionState(request, env, settings.lockAfterMinutes);
-    const refreshed = state === 'ok' ? await refreshSessionCookie(request, env, url) : null;
+    const refreshed = state === 'ok' ? await refreshSessionCookie(request, env, url, settings.lockAfterMinutes) : null;
     return json({ authenticated: state === 'ok', locked: state === 'locked' }, 200, refreshed ? { 'set-cookie': refreshed } : {});
   }
   if (url.pathname === '/api/login' && request.method === 'POST') {
@@ -152,7 +152,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   if (state === 'locked') return json({ error: 'Locked', locked: true }, 401);
   if (state !== 'ok') throw new HttpError(401, 'Please log in');
   const res = await dispatch(request, env, url, settings);
-  const refreshed = await refreshSessionCookie(request, env, url);
+  const refreshed = await refreshSessionCookie(request, env, url, settings.lockAfterMinutes);
   if (!refreshed) return res;
   const out = new Response(res.body, res); // copy: headers of some responses are immutable
   out.headers.append('set-cookie', refreshed);

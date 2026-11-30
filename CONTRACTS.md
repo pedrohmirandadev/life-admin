@@ -459,6 +459,8 @@ Consumes Task 7 and `createSessionCookie` (Core v3). Produces:
 - `runScheduled` returns `{ rates, push, watchlist }`; `watchlist` = `{ refreshed }` or `{ error: 'failed' }`.
 - Push deep links: upkeep alerts open `/upkeep/item?id=<entityId>`; upkeep nudges open `/upkeep?area=car`.
 - `/vault?doc=<id>` opens that document after the vault is unlocked (Renewals deep link).
+- `refreshSessionCookie(request, env, url, lockAfterMinutes, now?)`: re-issues the cookie once lastActive is at least
+  min(30 s, idle limit / 10) old, so a 1-minute limit never locks after ~30 s of real idleness.
 - `lib/api.ts`: `setUnauthorizedHandler(fn: (locked: boolean) => void)` — `locked` is true for a `401 { locked: true }`;
   `lastApiActivity(): number` is the time of the last successful API response.
 

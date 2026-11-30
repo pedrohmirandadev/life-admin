@@ -122,10 +122,10 @@ test('refresh keeps absExp', async () => {
   const [, absExp, lastActive] = cookieParts(first);
   assert.equal(absExp, String(created + 30 * 86400000));
   assert.equal(lastActive, String(created));
-  assert.equal(await refreshSessionCookie(withCookie(first), AUTH_ENV, AUTH_URL, created + 29_999), null, 'refreshed < 30 s ago');
+  assert.equal(await refreshSessionCookie(withCookie(first), AUTH_ENV, AUTH_URL, 5, created + 29_999), null, 'refreshed < 30 s ago');
 
   const now = created + 120_000;
-  const next = await refreshSessionCookie(withCookie(first), AUTH_ENV, AUTH_URL, now);
+  const next = await refreshSessionCookie(withCookie(first), AUTH_ENV, AUTH_URL, 5, now);
   assert.ok(next);
   const [ver, abs2, last2] = cookieParts(next);
   assert.equal(ver, 'v2');
@@ -135,5 +135,19 @@ test('refresh keeps absExp', async () => {
   assert.match(next, /SameSite=Strict/);
   assert.match(next, /Secure/);
   assert.equal(await sessionState(withCookie(next), AUTH_ENV, 5, now + 300_000), 'ok');
-  assert.equal(await refreshSessionCookie(withCookie(first.slice(0, 20)), AUTH_ENV, AUTH_URL, now), null, 'invalid cookie is never refreshed');
+  assert.equal(await refreshSessionCookie(withCookie(first.slice(0, 20)), AUTH_ENV, AUTH_URL, 5, now), null, 'invalid cookie is never refreshed');
+});
+
+test('short idle limits refresh often enough: limit 1 min, activity at 0 and 29 s, still ok at 61 s', async () => {
+  const t0 = Date.parse('2026-12-01T12:00:00Z');
+  const first = await createSessionCookie(AUTH_ENV, AUTH_URL, t0);
+  assert.equal(await sessionState(withCookie(first), AUTH_ENV, 1, t0 + 29_000), 'ok');
+  const at29 = await refreshSessionCookie(withCookie(first), AUTH_ENV, AUTH_URL, 1, t0 + 29_000);
+  assert.ok(at29, 'with a 1-minute limit the cookie refreshes after 6 s, not 30 s');
+  assert.equal(await sessionState(withCookie(at29), AUTH_ENV, 1, t0 + 61_000), 'ok');
+  assert.equal(await sessionState(withCookie(at29), AUTH_ENV, 1, t0 + 89_001), 'locked');
+  // Within limit/10 it still skips the rewrite; long limits keep the 30 s cap.
+  assert.equal(await refreshSessionCookie(withCookie(first), AUTH_ENV, AUTH_URL, 1, t0 + 5_999), null);
+  assert.equal(await refreshSessionCookie(withCookie(first), AUTH_ENV, AUTH_URL, 60, t0 + 29_999), null);
+  assert.ok(await refreshSessionCookie(withCookie(first), AUTH_ENV, AUTH_URL, 60, t0 + 30_000));
 });

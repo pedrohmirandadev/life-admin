@@ -125,12 +125,15 @@ export async function sessionState(request: Request, env: ConfiguredEnv, lockAft
 
 /**
  * A new cookie with the same absolute expiry and lastActive = now, or null when the current cookie is not a
- * valid v2 session or was refreshed less than 30 s ago. Callers check `sessionState` first (this does not unlock).
+ * valid v2 session or was refreshed very recently: less than min(30 s, idle limit / 10) ago, so a short limit
+ * (1 min → 6 s) never locks noticeably early. Callers check `sessionState` first (this does not unlock).
  */
-export async function refreshSessionCookie(request: Request, env: ConfiguredEnv, url: URL, now = Date.now()): Promise<string | null> {
+export async function refreshSessionCookie(
+  request: Request, env: ConfiguredEnv, url: URL, lockAfterMinutes: number, now = Date.now(),
+): Promise<string | null> {
   const s = await readSession(request, env, now);
   if (!s || s.v !== 'v2') return null;
-  if (now - s.lastActive < IDLE_REFRESH_MS) return null;
+  if (now - s.lastActive < Math.min(IDLE_REFRESH_MS, (lockLimitMinutes(lockAfterMinutes) * 60_000) / 10)) return null;
   return signedCookie(env, url, s.absExp, now, now);
 }
 
