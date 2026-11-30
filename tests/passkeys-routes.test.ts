@@ -1,6 +1,6 @@
 // Task 8 + server half of Task 9: passkey routes, Face ID login, challenge rules, vault PRF routes.
 // Builds its own Router and calls passkeys.handlePublic directly on the in-memory D1 shim.
-import { test, before } from 'node:test';
+import { test, before, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { createD1, applyMigrations, createR2 } from '../scripts/shims.ts';
 import { Router } from '../worker/core/router.ts';
@@ -317,4 +317,29 @@ test('malformed login bodies get the same 401 as any other failure', async () =>
     assert.equal(res!.status, 401);
     assert.equal((await res!.json() as { error: string }).error, 'Face ID sign-in failed');
   }
+});
+
+test('replay opened at the expiry instant cannot slip past a purge (marker outlives the token)', async () => {
+  const { a } = await addPasskey('boundary');
+  const E = Date.now() + 60_000;
+  const token = await forgeToken('boundarychallenge', E);
+  const body = await verifyBody(a, token, 'boundarychallenge', 200);
+  assert.equal((await api('POST', '/api/login/passkey/verify', body, '')).status, 200); // first use, in window
+  // Replay: the token is still valid when opened (now = E), then every later clock read is 1 ms past it.
+  const real = Date.now.bind(Date);
+  let calls = 0;
+  const m = mock.method(Date, 'now', () => (++calls === 1 ? E : E + calls));
+  try {
+    const r = await api('POST', '/api/login/passkey/verify', body, '');
+    assert.equal(r.status, 401);
+    assert.ok(!r.res.headers.get('set-cookie'));
+  } finally { m.mock.restore(); }
+  assert.ok(real() < E);
+  // A token that expires while the request is in flight is refused too (first use, clock crosses expiry after opening).
+  const E2 = Date.now() + 60_000;
+  const t2 = await forgeToken('inflightchallenge', E2);
+  const body2 = await verifyBody(a, t2, 'inflightchallenge', 201);
+  let n = 0;
+  const m2 = mock.method(Date, 'now', () => (++n === 1 ? E2 : E2 + 1));
+  try { assert.equal((await api('POST', '/api/login/passkey/verify', body2, '')).status, 401); } finally { m2.mock.restore(); }
 });
