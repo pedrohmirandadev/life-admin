@@ -92,7 +92,7 @@ export default function HomePage() {
 
           {due.length > 0 && (
             <>
-              <Section title="Due soon" action={<Link href="/upkeep">See all</Link>} />
+              <Section title="Due soon" action={<Link href={due.length > 0 && due.every((d) => d.area === 'health') ? '/upkeep?area=health' : '/upkeep'}>See all</Link>} />
               <Group>
                 {due.slice(0, DUE_ROWS).map((d) => (
                   <Row key={d.item_id} href={`/upkeep/item?id=${encodeURIComponent(d.item_id)}`}

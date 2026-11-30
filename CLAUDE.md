@@ -80,5 +80,7 @@ all linked to **Apple Calendar**.
 v1 (TypeScript + Next.js) built: goals, finance, bills, vault, reminders, gifts, calendar feed, PWA.
 v2 built (CONTRACTS.md "v2"): accounts + Nubank/OFX import, budgets, forecast, subscription nudges,
 house simulator + FGTS + CDI, push notifications, Siri/Shortcuts, iOS-style UI.
-v3 in progress (CONTRACTS.md "v3", plan `docs/superpowers/plans/2026-11-30-upkeep-watchlist-faceid.md`): contract
-frozen and idle-lock sessions done (Task 0); upkeep hubs + renewals, watchlist, passkeys/Face ID to be built.
+v3 built (CONTRACTS.md "v3" + "v3.1", plan `docs/superpowers/plans/2026-11-30-upkeep-watchlist-faceid.md`): upkeep
+(Home & Car, Health with private calendar titles, Renewals view, Home "Due soon"), Watchlist (TMDB, `TMDB_API_KEY`
+secret), Face ID passkeys (login + PRF vault unlock), idle app lock. Still to verify on a real iPhone: Face ID
+login/unlock, vault PRF, push deep links.

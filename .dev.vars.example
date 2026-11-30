@@ -5,3 +5,5 @@ SESSION_SECRET="paste-a-random-string-of-at-least-32-characters"
 # VAPID_PUBLIC_KEY=""
 # VAPID_PRIVATE_KEY=""
 # VAPID_SUBJECT="mailto:you@example.com"
+# Optional, for watchlist search (TMDB "API Read Access Token")
+# TMDB_API_KEY=""

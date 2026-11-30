@@ -232,6 +232,13 @@ export default function VaultPage() {
 function VaultScreen() {
   const app = useApp();
   const { vaultKey, setVaultKey, openForm, toast, confirm, showDialog, closeDialog, today } = app;
+  // When the vault locks itself (2-minute timer, app hidden), close any open document or edit sheet:
+  // decrypted content must not stay on screen or in the iOS app-switcher snapshot.
+  const hadKey = useRef(!!vaultKey);
+  useEffect(() => {
+    if (hadKey.current && !vaultKey) closeDialog();
+    hadKey.current = !!vaultKey;
+  }, [vaultKey, closeDialog]);
   const { data, error, reload } = useLoad(async () => {
     const setup = await get<VaultSetup>('/api/vault/setup');
     if (!setup.configured || !vaultKey) {
