@@ -18,6 +18,8 @@ export class TmdbError extends Error {
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => v !== null && typeof v === 'object' && !Array.isArray(v);
 const text = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v : null);
+// Text language follows settings.locale. The providers region stays BR on purpose (product decision: the user lives in Brazil).
+const lang = (l: string): string => (/^[a-z]{2,3}(-[A-Za-z]{2,4})?$/.test(l) ? l : 'pt-BR');
 const imagePath = (v: unknown): string | null => (typeof v === 'string' && /^\/[A-Za-z0-9._-]+$/.test(v) ? v : null);
 
 async function tmdbGet(token: string, path: string, fetchImpl: typeof fetch): Promise<Obj> {
@@ -44,8 +46,8 @@ const yearOf = (d: unknown): number | null => {
   return m ? Number(m[1]) : null;
 };
 
-export async function searchTitles(token: string, q: string, fetchImpl: typeof fetch = fetch): Promise<TmdbSearchResult[]> {
-  const data = await tmdbGet(token, `/search/multi?query=${encodeURIComponent(q)}&language=pt-BR&include_adult=false&page=1`, fetchImpl);
+export async function searchTitles(token: string, q: string, fetchImpl: typeof fetch = fetch, language = 'pt-BR'): Promise<TmdbSearchResult[]> {
+  const data = await tmdbGet(token, `/search/multi?query=${encodeURIComponent(q)}&language=${lang(language)}&include_adult=false&page=1`, fetchImpl);
   const rows = Array.isArray(data.results) ? data.results : [];
   const out: TmdbSearchResult[] = [];
   for (const r of rows) {
@@ -87,9 +89,9 @@ function brProviders(watch: unknown): WatchProvider[] {
 }
 
 export async function getDetails(
-  token: string, media: 'movie' | 'tv', tmdbId: number, fetchImpl: typeof fetch = fetch,
+  token: string, media: 'movie' | 'tv', tmdbId: number, fetchImpl: typeof fetch = fetch, language = 'pt-BR',
 ): Promise<Pick<WatchItem, 'title' | 'original_title' | 'year' | 'poster_path' | 'genres' | 'providers'>> {
-  const d = await tmdbGet(token, `/${media}/${tmdbId}?language=pt-BR&append_to_response=watch/providers`, fetchImpl);
+  const d = await tmdbGet(token, `/${media}/${tmdbId}?language=${lang(language)}&append_to_response=watch/providers`, fetchImpl);
   const title = text(d.title) ?? text(d.name);
   if (!title) throw new TmdbError(502, 'TMDB is not responding right now');
   const genres = Array.isArray(d.genres) ? d.genres.map((g) => (isObj(g) ? text(g.name) : null)).filter((g): g is string => !!g) : [];
