@@ -250,7 +250,12 @@ export default function WatchlistPage() {
   const { showDialog } = useApp();
   const [tab, setTab] = useState<Tab>('want');
   const wide = useWide();
-  const { data, error, reload } = useLoad(async () => (await get<{ items: WatchItem[] }>(`/api/watchlist?status=${tab}`)).items, [tab]);
+  const { data, error, reload } = useLoad(async () => {
+    const items = (await get<{ items: WatchItem[] }>(`/api/watchlist?status=${tab}`)).items;
+    // Dropped titles live at the end of Watched, so they can be reopened or deleted.
+    if (tab !== 'watched') return items;
+    return [...items, ...(await get<{ items: WatchItem[] }>('/api/watchlist?status=dropped')).items];
+  }, [tab]);
 
   const header = (
     <PageHeader title="Watchlist" action={<button className="ghost" aria-label="Add a title" onClick={() => showDialog(<SearchSheet onChanged={reload} />)}>+</button>} />
@@ -268,7 +273,7 @@ export default function WatchlistPage() {
           <button key={i.id} type="button" className="ghost" onClick={() => open(i)} style={{ textAlign: 'left', padding: 0, display: 'block' }}>
             <Poster path={i.poster_path} size="w342" width={150} title={i.title} />
             <div style={{ color: 'var(--text)', fontWeight: 600, marginTop: 6 }}>{i.title}</div>
-            <div className="muted" style={{ fontSize: 13 }}>{meta(i)}</div>
+            <div className="muted" style={{ fontSize: 13 }}>{meta(i)} {i.status === 'dropped' && <Chip tone="muted">Dropped</Chip>}</div>
           </button>
         ))}
       </div>
@@ -279,7 +284,7 @@ export default function WatchlistPage() {
         {data.map((i) => (
           <Row key={i.id} lead={<Poster path={i.poster_path} size="w185" width={46} title={i.title} />} title={i.title}
             sub={[meta(i), i.providers.slice(0, 3).map((p) => p.name).join(', ')].filter(Boolean).join(' · ')}
-            value={i.rating ? '★'.repeat(i.rating) : undefined} onClick={() => open(i)} />
+            value={i.status === 'dropped' ? <Chip tone="muted">Dropped</Chip> : i.rating ? '★'.repeat(i.rating) : undefined} onClick={() => open(i)} />
         ))}
       </Group>
     );

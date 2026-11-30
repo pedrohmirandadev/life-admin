@@ -121,7 +121,9 @@ export function register(router: Router, deps: { fetch?: typeof fetch } = {}): v
     const status = oneOf(b, 'status', STATUSES, { required: false }) ?? cur.status;
     const rating = 'rating' in b ? int(b, 'rating', { required: false, min: 1, max: 5 }) : cur.rating;
     let watchedOn = 'watched_on' in b ? dateField(b, 'watched_on') : cur.watched_on;
-    if (status === 'watched' && !watchedOn) watchedOn = todayIn(settings.timezone);
+    const today = todayIn(settings.timezone);
+    if (watchedOn && watchedOn > today) throw badRequest("Watched date can't be in the future");
+    if (status === 'watched' && !watchedOn) watchedOn = today;
     const progress = 'progress' in b ? str(b, 'progress', { required: false, max: 60 }) : cur.progress;
     const notes = 'notes' in b ? str(b, 'notes', { required: false, max: 4000 }) : cur.notes;
     await run(env, 'UPDATE watchlist SET status = ?, rating = ?, watched_on = ?, progress = ?, notes = ?, updated_at = ? WHERE id = ?',
@@ -164,7 +166,11 @@ export async function refreshStaleProviders(env: Env, now: Date, fetchImpl: type
         await run(env, 'UPDATE watchlist SET providers_json = ?, providers_checked_on = ?, updated_at = ? WHERE id = ?',
           JSON.stringify(providers), today, now.toISOString(), r.id);
         refreshed++;
-      } catch { /* one title failing must not stop the others; it is retried next run */ }
+      } catch (e) {
+        if (e instanceof TmdbError && e.status === 503) break; // key rejected: every call would fail
+        // Stamp as "checked 6 days ago" so it is retried tomorrow and does not starve the other titles.
+        try { await run(env, 'UPDATE watchlist SET providers_checked_on = ? WHERE id = ?', addDays(today, -6), r.id); } catch { /* ignore */ }
+      }
     }
     return { refreshed };
   } catch {

@@ -18,6 +18,7 @@ export class TmdbError extends Error {
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => v !== null && typeof v === 'object' && !Array.isArray(v);
 const text = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v : null);
+const imagePath = (v: unknown): string | null => (typeof v === 'string' && /^\/[A-Za-z0-9._-]+$/.test(v) ? v : null);
 
 async function tmdbGet(token: string, path: string, fetchImpl: typeof fetch): Promise<Obj> {
   let res: Response;
@@ -58,7 +59,7 @@ export async function searchTitles(token: string, q: string, fetchImpl: typeof f
       title,
       original_title: text(r.original_title) ?? text(r.original_name),
       year: yearOf(r.release_date ?? r.first_air_date),
-      poster_path: text(r.poster_path),
+      poster_path: imagePath(r.poster_path),
       overview: text(r.overview),
     });
     if (out.length >= 20) break;
@@ -79,7 +80,7 @@ function brProviders(watch: unknown): WatchProvider[] {
       const name = text(p.provider_name);
       if (!name) continue;
       seen.add(p.provider_id);
-      out.push({ id: p.provider_id, name, logo_path: text(p.logo_path), type });
+      out.push({ id: p.provider_id, name, logo_path: imagePath(p.logo_path), type });
     }
   }
   return out;
@@ -96,7 +97,7 @@ export async function getDetails(
     title,
     original_title: text(d.original_title) ?? text(d.original_name),
     year: yearOf(d.release_date ?? d.first_air_date),
-    poster_path: text(d.poster_path),
+    poster_path: imagePath(d.poster_path),
     genres,
     providers: brProviders(d['watch/providers']),
   };

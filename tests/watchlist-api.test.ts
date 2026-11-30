@@ -126,8 +126,9 @@ test('watched sets watched_on today, keeps an explicit date, sorts by watched_on
   assert.equal(r.data.item.watched_on, today);
   assert.equal(r.data.item.rating, 4);
   assert.equal(r.data.item.notes, 'good');
-  await call('PUT', `/api/watchlist/${b.id}`, { status: 'watched', watched_on: '2030-01-01' });
-  assert.deepEqual((await call('GET', '/api/watchlist?status=watched')).data.items.map((i: Json) => i.title), ['B', 'A']);
+  await call('PUT', `/api/watchlist/${b.id}`, { status: 'watched', watched_on: '2020-01-01' });
+  assert.equal((await call('PUT', `/api/watchlist/${b.id}`, { watched_on: '2999-01-01' })).data.error, "Watched date can't be in the future");
+  assert.deepEqual((await call('GET', '/api/watchlist?status=watched')).data.items.map((i: Json) => i.title), ['A', 'B']);
   const p = await call('PUT', `/api/watchlist/${a.id}`, { rating: null, progress: 'S2E5' });
   assert.equal(p.data.item.rating, null);
   assert.equal(p.data.item.progress, 'S2E5');
