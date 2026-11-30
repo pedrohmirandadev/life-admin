@@ -76,9 +76,9 @@ export async function newAuthenticator(rpId: string, origin: string): Promise<Au
   };
 }
 
-export interface Opts { flags?: number; signCount?: number; type?: string; origin?: string; rpId?: string; challenge?: string }
+export interface Opts { flags?: number; signCount?: number; extra?: Uint8Array; type?: string; origin?: string; rpId?: string; challenge?: string }
 
-function authData(a: Authenticator, rpIdHash: Uint8Array, flags: number, signCount: number, attested: boolean): Uint8Array {
+function authData(a: Authenticator, rpIdHash: Uint8Array, flags: number, signCount: number, attested: boolean, extra?: Uint8Array): Uint8Array {
   const counter = Uint8Array.of((signCount >>> 24) & 255, (signCount >> 16) & 255, (signCount >> 8) & 255, signCount & 255);
   const parts = [rpIdHash, Uint8Array.of(flags), counter];
   if (attested) {
@@ -86,12 +86,13 @@ function authData(a: Authenticator, rpIdHash: Uint8Array, flags: number, signCou
     const cose = new Map<number | string, Cbor>([[1, 2], [3, -7], [-1, 1], [-2, x], [-3, y]]);
     parts.push(new Uint8Array(16), Uint8Array.of(a.credentialId.length >> 8, a.credentialId.length & 255), a.credentialId, encodeCbor(cose));
   }
+  if (extra) parts.push(extra);
   return concat(...parts);
 }
 
 export async function makeRegistration(a: Authenticator, challenge: string, o: Opts = {}) {
   const clientDataJSON = te.encode(JSON.stringify({ type: o.type ?? 'webauthn.create', challenge: o.challenge ?? challenge, origin: o.origin ?? a.origin }));
-  const ad = authData(a, await sha256(te.encode(o.rpId ?? a.rpId)), o.flags ?? (FLAG_UP | FLAG_UV | FLAG_AT), o.signCount ?? 0, true);
+  const ad = authData(a, await sha256(te.encode(o.rpId ?? a.rpId)), o.flags ?? (FLAG_UP | FLAG_UV | FLAG_AT), o.signCount ?? 0, true, o.extra);
   const attestationObject = encodeCbor(new Map<string, Cbor>([['fmt', 'none'], ['attStmt', new Map()], ['authData', ad]]));
   return { attestationObject: b64u(attestationObject), clientDataJSON: b64u(clientDataJSON) };
 }

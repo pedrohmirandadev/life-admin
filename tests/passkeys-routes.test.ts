@@ -256,3 +256,25 @@ test('prf entries ignore corrupt rows', async () => {
   await env.DB.prepare("INSERT INTO vault_meta (key, value) VALUES (?, 'not json')").bind(`prf:${b64u(a.credentialId)}`).run();
   assert.deepEqual((await api('GET', '/api/vault/prf')).data.entries, []);
 });
+
+test('malformed login bodies get the same 401 as any other failure', async () => {
+  const url = new URL(ORIGIN + '/api/login/passkey/verify');
+  const send = (init: RequestInit) => passkeys.handlePublic(new Request(url, { method: 'POST', headers: { origin: ORIGIN, ...(init.headers as object) }, body: init.body }), env, url);
+  for (const init of [
+    { headers: { 'content-type': 'application/json' }, body: 'not json' },
+    { headers: { 'content-type': 'text/plain' }, body: 'x' },
+    { headers: { 'content-type': 'application/json' }, body: '{}' },
+    { headers: { 'content-type': 'application/json' }, body: JSON.stringify({ challenge_id: 'x', credential: { id: 5 } }) },
+  ]) {
+    const res = await send(init);
+    assert.equal(res!.status, 401);
+    assert.equal((await res!.json() as { error: string }).error, 'Face ID sign-in failed');
+  }
+});
+
+test('live login challenges are capped at 20 (oldest dropped)', async () => {
+  for (let i = 0; i < 26; i++) await api('POST', '/api/login/passkey/options', {}, '');
+  const n = await env.DB.prepare("SELECT COUNT(*) AS n FROM webauthn_challenges WHERE purpose = 'login'").first<{ n: number }>();
+  assert.ok(n!.n <= 20, String(n!.n));
+  assert.ok(n!.n >= 15);
+});

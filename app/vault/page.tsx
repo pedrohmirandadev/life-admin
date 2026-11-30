@@ -1,10 +1,12 @@
 'use client';
 
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { del, get, getBytes, post, put } from '../../lib/api';
 import { daysBetween, fmtDate } from '../../lib/format';
 import * as vc from '../../lib/vault-crypto';
-import { newPrfSalt, passkeysSupported, prfForVault } from '../../lib/passkey-client';
+import {
+  FLAG_ENROL, FLAG_OFFER_DECLINED, FLAG_PRF_UNAVAILABLE, getFlag, newPrfSalt, passkeysSupported, prfForVault, setFlag, shouldOfferFaceId,
+} from '../../lib/passkey-client';
 import type { DocTypeKey, PasskeyInfo, PersonWithNext, PrfEntry, VaultDoc, VaultMeta, VaultSetup } from '../../shared/types';
 import { useApp } from '../../components/app-context';
 import { str, type Field } from '../../components/FormDialog';
@@ -40,16 +42,31 @@ function CreateVault({ onCreated }: { onCreated: (key: CryptoKey) => void }) {
 }
 
 const FACE_FAILED = 'Face ID couldn’t unlock the vault — use your passphrase';
+const OFFER_MAX_MS = 2 * 60 * 1000; // same as the vault's own auto-lock
 
 function UnlockVault({ setup, entries, onUnlocked }: { setup: VaultSetup; entries: PrfEntry[]; onUnlocked: (key: CryptoKey) => void }) {
   const { toast } = useApp();
+  const enrolRequested = typeof window !== 'undefined' && getSession(FLAG_ENROL);
   const faceAvailable = entries.length > 0 && passkeysSupported();
-  const [showPass, setShowPass] = useState(!faceAvailable);
+  const [showPass, setShowPass] = useState(!faceAvailable || enrolRequested);
   const [pw, setPw] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  // After a passphrase unlock: hold the key while we offer Face ID for next time.
+  // After a passphrase unlock: hold the key (and passphrase) while we offer Face ID for next time.
   const [offer, setOffer] = useState<CryptoKey | null>(null);
+  const offerRef = useRef<CryptoKey | null>(null);
+  offerRef.current = offer;
+
+  // The held key must obey the same locks as an unlocked vault: leaving the app, the app lock event, 2 minutes.
+  useEffect(() => {
+    if (!offer) return;
+    const drop = (): void => { setOffer(null); setPw(''); setShowPass(true); setError('The vault locked — enter your passphrase again'); };
+    const hidden = (): void => { if (document.hidden) drop(); };
+    const timer = setTimeout(drop, OFFER_MAX_MS);
+    window.addEventListener('life-admin:lock', drop);
+    document.addEventListener('visibilitychange', hidden);
+    return () => { clearTimeout(timer); window.removeEventListener('life-admin:lock', drop); document.removeEventListener('visibilitychange', hidden); };
+  }, [offer]);
 
   async function faceUnlock(): Promise<void> {
     setError(null);
@@ -61,7 +78,9 @@ function UnlockVault({ setup, entries, onUnlocked }: { setup: VaultSetup; entrie
       try {
         const entry = entries.find((e) => e.credential_id === r.credentialId);
         if (!entry || !setup.salt) throw new Error('no entry');
-        onUnlocked(await vc.unwrapWithPrf(entry, r.output, setup.salt));
+        const key = await vc.unwrapWithPrf(entry, r.output, setup.salt);
+        await vc.verifyMasterKey(key, setup); // never accept a key that doesn't open this vault
+        onUnlocked(key);
       } finally { output.fill(0); }
     } catch {
       setError(FACE_FAILED);
@@ -75,7 +94,7 @@ function UnlockVault({ setup, entries, onUnlocked }: { setup: VaultSetup; entrie
     setBusy(true);
     try {
       const key = await vc.unlockVault(pw, setup);
-      if (passkeysSupported() && await canOfferFaceId(entries)) setOffer(key);
+      if (await canOfferFaceId(entries, enrolRequested)) setOffer(key);
       else { setPw(''); onUnlocked(key); }
     } catch (err) { setError(err instanceof Error ? err.message : 'Could not unlock'); } finally { setBusy(false); }
   }
@@ -86,9 +105,11 @@ function UnlockVault({ setup, entries, onUnlocked }: { setup: VaultSetup; entrie
     let bits: Uint8Array | null = null;
     try {
       const salt = newPrfSalt();
-      const r = await prfForVault([], salt.bytes);
-      if (!r) { toast('This passkey can’t unlock the vault on this device. Your passphrase still works.', 'bad'); }
-      else {
+      const r = await prfForVault([], salt.bytes); // first: it needs the tap's user gesture
+      if (!r) {
+        setFlag(FLAG_PRF_UNAVAILABLE);
+        toast('This phone or passkey can’t unlock the vault with Face ID (it needs iOS 18 or newer). Your passphrase still works.', 'bad');
+      } else {
         const prfBytes = new Uint8Array(r.output);
         try {
           bits = await vc.deriveMasterBits(pw, setup);
@@ -103,25 +124,34 @@ function UnlockVault({ setup, entries, onUnlocked }: { setup: VaultSetup; entrie
       bits?.fill(0);
       setPw('');
       setBusy(false);
-      onUnlocked(key);
+      clearSession(FLAG_ENROL);
+      if (offerRef.current === key) onUnlocked(key); // not if the vault locked meanwhile
     }
+  }
+
+  function notNow(key: CryptoKey): void {
+    setFlag(FLAG_OFFER_DECLINED); // remembered on this device; the Security page can still turn it on
+    clearSession(FLAG_ENROL);
+    setPw('');
+    onUnlocked(key);
   }
 
   if (offer) {
     return (
       <div className="card">
         <h2>Use Face ID for the vault next time?</h2>
-        <p className="muted small">Your phone will remember a wrapped copy of the vault key, which only Face ID on this passkey can open. Your passphrase keeps working.</p>
+        <p className="muted small">Your phone will keep a wrapped copy of the vault key that only Face ID on this passkey can open. Your passphrase keeps working.</p>
         {error && <p className="error">{error}</p>}
         <button className="full" disabled={busy} onClick={() => void enableFaceId(offer)}>{busy ? 'Working…' : 'Use Face ID for the vault next time'}</button>
-        <button className="ghost full" disabled={busy} onClick={() => { setPw(''); onUnlocked(offer); }}>Not now</button>
+        <button className="ghost full" disabled={busy} onClick={() => notNow(offer)}>Not now</button>
       </div>
     );
   }
   return (
     <div className="card">
       <h2>Vault locked</h2>
-      <p className="muted small">It locks itself after 2 minutes or when you leave the app.</p>
+      <p className="muted small">It locks itself after 2 minutes, when you leave the app, or when the app locks.</p>
+      {enrolRequested && <p className="small">Enter your passphrase to turn on Face ID for the vault.</p>}
       {faceAvailable && (
         <button className="full" disabled={busy} onClick={() => void faceUnlock()}>{busy && !showPass ? 'Waiting for Face ID…' : 'Unlock with Face ID'}</button>
       )}
@@ -138,12 +168,18 @@ function UnlockVault({ setup, entries, onUnlocked }: { setup: VaultSetup; entrie
   );
 }
 
-/** A PRF-capable passkey exists that has no vault entry yet. */
-async function canOfferFaceId(entries: PrfEntry[]): Promise<boolean> {
+const getSession = (k: string): boolean => { try { return sessionStorage.getItem(k) === '1'; } catch { return false; } };
+const clearSession = (k: string): void => { try { sessionStorage.removeItem(k); } catch { /* ignore */ } };
+
+/** Some passkey has no vault entry yet and this device hasn't said no (prf_enabled is only a hint). `force` = asked from Security. */
+async function canOfferFaceId(entries: PrfEntry[], force: boolean): Promise<boolean> {
   try {
+    if (!passkeysSupported()) return false;
     const { passkeys } = await get<{ passkeys: (PasskeyInfo & { credential_id?: string })[] }>('/api/passkeys');
-    const have = new Set(entries.map((e) => e.credential_id));
-    return passkeys.some((p) => p.prf_enabled && !(p.credential_id && have.has(p.credential_id)));
+    return shouldOfferFaceId({
+      supported: true, passkeys, entryCredentialIds: entries.map((e) => e.credential_id),
+      unavailable: force ? false : getFlag(FLAG_PRF_UNAVAILABLE), declined: force ? false : getFlag(FLAG_OFFER_DECLINED),
+    });
   } catch { return false; }
 }
 

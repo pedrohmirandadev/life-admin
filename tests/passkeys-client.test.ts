@@ -1,7 +1,42 @@
 // Pure helpers of lib/passkey-client.ts (the browser calls themselves need a real authenticator).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { b64urlToBytes, bytesToB64url, toCreationOptions, toRequestOptions } from '../lib/passkey-client.ts';
+import {
+  b64urlToBytes, bytesToB64url, toCreationOptions, toRequestOptions, isStale, getFlag, setFlag, shouldOfferFaceId, type FlagStore,
+} from '../lib/passkey-client.ts';
+
+test('prepared options go stale after 4 minutes (or when the clock moved back)', () => {
+  const p = { challenge_id: 'x', options: {}, fetchedAt: 1_000_000 };
+  assert.equal(isStale(p, 1_000_000 + 4 * 60_000), false);
+  assert.equal(isStale(p, 1_000_000 + 4 * 60_000 + 1), true);
+  assert.equal(isStale(p, 999_999), true);
+});
+
+test('device flags survive a broken or missing storage', () => {
+  const mem = new Map<string, string>();
+  const ok: FlagStore = { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => void mem.set(k, v), removeItem: (k) => void mem.delete(k) };
+  assert.equal(getFlag('f', ok), false);
+  setFlag('f', true, ok);
+  assert.equal(getFlag('f', ok), true);
+  setFlag('f', false, ok);
+  assert.equal(getFlag('f', ok), false);
+  const broken: FlagStore = { getItem: () => { throw new Error('denied'); }, setItem: () => { throw new Error('denied'); }, removeItem: () => { throw new Error('denied'); } };
+  assert.doesNotThrow(() => setFlag('f', true, broken));
+  assert.equal(getFlag('f', broken), false);
+  assert.doesNotThrow(() => setFlag('f', true, null));
+  assert.equal(getFlag('f', null), false);
+});
+
+test('shouldOfferFaceId: any passkey without a vault entry, prf_enabled is not required', () => {
+  const base = { supported: true, passkeys: [{ credential_id: 'a' }], entryCredentialIds: [] as string[], unavailable: false, declined: false };
+  assert.equal(shouldOfferFaceId(base), true);
+  assert.equal(shouldOfferFaceId({ ...base, entryCredentialIds: ['a'] }), false);
+  assert.equal(shouldOfferFaceId({ ...base, passkeys: [{ credential_id: 'a' }, { credential_id: 'b' }], entryCredentialIds: ['a'] }), true);
+  assert.equal(shouldOfferFaceId({ ...base, passkeys: [] }), false);
+  assert.equal(shouldOfferFaceId({ ...base, supported: false }), false);
+  assert.equal(shouldOfferFaceId({ ...base, unavailable: true }), false);
+  assert.equal(shouldOfferFaceId({ ...base, declined: true }), false);
+});
 
 test('client helpers: base64url round trip incl. url-unsafe bytes', () => {
   const bytes = Uint8Array.of(251, 255, 254, 0, 1, 62, 63, 250);

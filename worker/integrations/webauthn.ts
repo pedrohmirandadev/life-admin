@@ -64,7 +64,8 @@ export function parseAuthData(bytes: Uint8Array): AuthData {
     const idLen = (bytes[53]! << 8) | bytes[54]!;
     if (idLen === 0 || idLen > 1023 || 55 + idLen > bytes.length) throw new Error('Bad credential id length');
     out.credentialId = bytes.slice(55, 55 + idLen);
-    const { value } = decodeCborPrefix(bytes.subarray(55 + idLen));
+    const { value, length } = decodeCborPrefix(bytes.subarray(55 + idLen));
+    if (55 + idLen + length !== bytes.length && !(flags & 0x80)) throw new Error('Unexpected data after the credential key');
     if (!(value instanceof Map)) throw new Error('Bad credential public key');
     for (const k of value.keys()) if (typeof k !== 'number') throw new Error('Bad credential public key');
     out.publicKey = value as Map<number, unknown>;
@@ -81,15 +82,16 @@ function bytesField(m: Map<number, unknown>, k: number): Uint8Array {
 
 export function coseToJwk(cose: Map<number, unknown>): { jwk: JsonWebKey; alg: -7 | -257 } {
   const kty = cose.get(1), alg = cose.get(3);
-  if (kty === 2 && cose.get(-1) === 1 && (alg === undefined || alg === -7)) {
+  if (kty === 2 && cose.get(-1) === 1 && alg === -7) {
     const x = bytesField(cose, -2), y = bytesField(cose, -3);
     if (x.length !== 32 || y.length !== 32) throw new Error('Unsupported key type');
     return { jwk: { kty: 'EC', crv: 'P-256', x: b64urlEncode(x), y: b64urlEncode(y), ext: true }, alg: -7 };
   }
-  if (kty === 3 && (alg === undefined || alg === -257)) {
+  if (kty === 3 && alg === -257) {
     const n = bytesField(cose, -1), e = bytesField(cose, -2);
     const nTrim = n[0] === 0 ? n.subarray(1) : n;
     if (nTrim.length < 256) throw new Error('Unsupported key type'); // < 2048 bits
+    if (e.length !== 3 || e[0] !== 1 || e[1] !== 0 || e[2] !== 1) throw new Error('Unsupported key type'); // e = 65537 only
     return { jwk: { kty: 'RSA', alg: 'RS256', n: b64urlEncode(nTrim), e: b64urlEncode(e), ext: true }, alg: -257 };
   }
   throw new Error('Unsupported key type');
@@ -128,13 +130,14 @@ export function derToRawEcdsa(der: Uint8Array): Uint8Array {
 }
 
 // ---- verification ----------------------------------------------------------------
-interface ClientData { type: string; challenge: string; origin: string }
+interface ClientData { type: string; challenge: string; origin: string; crossOrigin?: boolean }
 
 function parseClientData(b64: string, type: 'webauthn.create' | 'webauthn.get', expectedChallenge: string, expectedOrigins: string[]): Uint8Array<ArrayBuffer> {
   const raw = b64urlDecode(b64);
   let cd: ClientData;
   try { cd = JSON.parse(td.decode(raw)) as ClientData; } catch { throw new Error('Bad clientDataJSON'); }
   if (!cd || typeof cd !== 'object') throw new Error('Bad clientDataJSON');
+  if (cd.crossOrigin === true) throw new Error('Cross-origin requests are not allowed');
   if (cd.type !== type) throw new Error('Wrong ceremony type');
   if (typeof cd.challenge !== 'string' || !equalBytes(te.encode(cd.challenge), te.encode(expectedChallenge))) throw new Error('Challenge mismatch');
   if (typeof cd.origin !== 'string' || !expectedOrigins.includes(cd.origin)) throw new Error('Origin not allowed');

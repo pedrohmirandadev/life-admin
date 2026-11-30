@@ -162,6 +162,17 @@ export async function wrapMasterBits(bits: Uint8Array, prfOutput: ArrayBuffer, v
   return { credential_id: credentialId, prf_salt: prfSalt, iv: toB64(iv), wrapped: toB64(wrapped) };
 }
 
+/** Confirm a key really is this vault's master key (decrypts the setup check value). Throws otherwise. */
+export async function verifyMasterKey(key: CryptoKey, setup: { check_iv?: string; check_ct?: string }): Promise<void> {
+  try {
+    if (!setup.check_iv || !setup.check_ct) throw new Error('missing');
+    const pt = await subtle.decrypt({ name: 'AES-GCM', iv: fromB64(setup.check_iv), additionalData: aad('check') }, key, fromB64(setup.check_ct));
+    if (dec.decode(pt) !== CHECK) throw new Error('mismatch');
+  } catch {
+    throw new Error('Face ID could not unlock the vault');
+  }
+}
+
 /** Unwrap with the PRF output → the vault master key (non-extractable). Throws if the output, vault or passkey is wrong. */
 export async function unwrapWithPrf(entry: PrfEntry, prfOutput: ArrayBuffer, vaultSalt: string): Promise<CryptoKey> {
   let bits: Uint8Array | null = null;

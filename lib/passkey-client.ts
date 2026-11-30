@@ -66,15 +66,57 @@ export function toRequestOptions(json: RequestJson): PublicKeyCredentialRequestO
 
 export const passkeysSupported = (): boolean => typeof window !== 'undefined' && !!window.PublicKeyCredential && !!navigator.credentials;
 
+/** Safari reports a refused gesture, a timeout and a user cancel all as NotAllowedError, so say so honestly. */
 function explain(e: unknown): Error {
-  if (e instanceof DOMException && (e.name === 'NotAllowedError' || e.name === 'AbortError')) return new Error('Face ID was cancelled');
+  if (e instanceof DOMException && (e.name === 'NotAllowedError' || e.name === 'AbortError')) return new Error('Face ID didn’t start or was cancelled — try again');
   return e instanceof Error ? e : new Error('Face ID failed');
 }
 
+/** Options fetched ahead of the tap, so `navigator.credentials.*` runs inside the user gesture (Safari). */
+export interface Prepared { challenge_id: string; options: unknown; fetchedAt: number }
+const PREPARED_MAX_AGE_MS = 4 * 60_000; // server challenges live 5 minutes
+
+export async function prepareRegistration(): Promise<Prepared> {
+  const r = await post<{ challenge_id: string; options: unknown }>('/api/passkeys/register/options', {});
+  return { challenge_id: r.challenge_id, options: r.options, fetchedAt: Date.now() };
+}
+
+export async function prepareLogin(): Promise<Prepared> {
+  const r = await post<{ challenge_id: string; options: unknown }>('/api/login/passkey/options', {});
+  return { challenge_id: r.challenge_id, options: r.options, fetchedAt: Date.now() };
+}
+
+export const isStale = (p: Prepared, now = Date.now()): boolean => now - p.fetchedAt > PREPARED_MAX_AGE_MS || now < p.fetchedAt;
+
+// ---- non-secret device flags (localStorage; failures are ignored) -------------------------------
+export const FLAG_PRF_UNAVAILABLE = 'la:prf-unavailable';
+export const FLAG_OFFER_DECLINED = 'la:faceid-vault-declined';
+/** sessionStorage flag set by the Security page: lock the vault, ask for the passphrase, then enrol Face ID. */
+export const FLAG_ENROL = 'la:enrol-faceid';
+export interface FlagStore { getItem(k: string): string | null; setItem(k: string, v: string): void; removeItem(k: string): void }
+const store = (): FlagStore | null => { try { return typeof localStorage === 'undefined' ? null : localStorage; } catch { return null; } };
+export function getFlag(key: string, s: FlagStore | null = store()): boolean {
+  try { return s?.getItem(key) === '1'; } catch { return false; }
+}
+export function setFlag(key: string, on = true, s: FlagStore | null = store()): void {
+  try { if (on) s?.setItem(key, '1'); else s?.removeItem(key); } catch { /* storage unavailable: the offer may reappear, that's all */ }
+}
+
+/** Offer Face ID for the vault when passkeys are supported and some passkey has no vault entry yet (`prf_enabled` is only a hint). */
+export function shouldOfferFaceId(i: {
+  supported: boolean; passkeys: { credential_id?: string }[]; entryCredentialIds: string[]; unavailable: boolean; declined: boolean;
+}): boolean {
+  if (!i.supported || i.unavailable || i.declined) return false;
+  const have = new Set(i.entryCredentialIds);
+  return i.passkeys.some((p) => !(p.credential_id && have.has(p.credential_id)));
+}
+
 /** Create a passkey (Face ID / Touch ID) and store its public key on the server. */
-export async function registerPasskey(label: string): Promise<PasskeyInfo> {
+export async function registerPasskey(label: string, prepared?: Prepared): Promise<PasskeyInfo> {
   if (!passkeysSupported()) throw new Error('This browser does not support passkeys');
-  const { challenge_id, options } = await post<{ challenge_id: string; options: CreationJson }>('/api/passkeys/register/options', {});
+  // Use options fetched before the tap when they are fresh; otherwise fetch now (may cost the gesture on Safari).
+  const p = prepared && !isStale(prepared) ? prepared : await prepareRegistration();
+  const challenge_id = p.challenge_id, options = p.options as CreationJson;
   let cred: PublicKeyCredential;
   try {
     cred = (await navigator.credentials.create({ publicKey: toCreationOptions(options) })) as PublicKeyCredential;
@@ -89,9 +131,10 @@ export async function registerPasskey(label: string): Promise<PasskeyInfo> {
 }
 
 /** Sign in with a passkey; the server sets the same session cookie as the password login. */
-export async function loginWithPasskey(): Promise<void> {
+export async function loginWithPasskey(prepared?: Prepared): Promise<void> {
   if (!passkeysSupported()) throw new Error('This browser does not support passkeys');
-  const { challenge_id, options } = await post<{ challenge_id: string; options: RequestJson }>('/api/login/passkey/options', {});
+  const p = prepared && !isStale(prepared) ? prepared : await prepareLogin();
+  const challenge_id = p.challenge_id, options = p.options as RequestJson;
   let cred: PublicKeyCredential;
   try {
     cred = (await navigator.credentials.get({ publicKey: toRequestOptions(options) })) as PublicKeyCredential;

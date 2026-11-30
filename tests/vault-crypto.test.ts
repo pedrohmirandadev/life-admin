@@ -81,6 +81,13 @@ test('imported key is non-extractable', async () => {
   await assert.rejects(async () => vc.importMasterKey(rand(16)), /Bad key length/);
 });
 
+test('verifyMasterKey accepts the vault key and rejects any other key', async () => {
+  const { s, key } = await setup();
+  await vc.verifyMasterKey(key, s);
+  await assert.rejects(vc.verifyMasterKey(await vc.importMasterKey(rand(32)), s), /Face ID could not unlock/);
+  await assert.rejects(vc.verifyMasterKey(key, {}), /Face ID could not unlock/);
+});
+
 test('unwrapped key is non-extractable', async () => {
   const { s } = await setup();
   const bits = await vc.deriveMasterBits(PASS, s);

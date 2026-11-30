@@ -12,6 +12,7 @@ import { b64urlDecode, b64urlEncode, verifyAssertion, verifyRegistration } from 
 
 const CHALLENGE_TTL_MS = 5 * 60_000;
 const FAIL_DELAY_MS = 400;
+const MAX_LOGIN_CHALLENGES = 20;
 const userId = async (): Promise<string> =>
   b64urlEncode(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('life-admin-single-user')));
 
@@ -30,6 +31,11 @@ const origins = (env: Env, url: URL): string[] => [url.origin, env.DEV_ALLOWED_O
 
 async function newChallenge(env: Env, purpose: 'register' | 'login'): Promise<{ id: string; challenge: string }> {
   await run(env, 'DELETE FROM webauthn_challenges WHERE expires_at < ?', Date.now());
+  if (purpose === 'login') {
+    // Public endpoint: cap live login challenges so it can't be used to burn the D1 write quota.
+    await run(env, `DELETE FROM webauthn_challenges WHERE purpose = 'login' AND id IN
+      (SELECT id FROM webauthn_challenges WHERE purpose = 'login' ORDER BY expires_at DESC LIMIT -1 OFFSET ?)`, MAX_LOGIN_CHALLENGES - 1);
+  }
   const id = newId();
   const challenge = b64urlEncode(crypto.getRandomValues(new Uint8Array(32)));
   await run(env, 'INSERT INTO webauthn_challenges (id, challenge, purpose, expires_at) VALUES (?, ?, ?, ?)', id, challenge, purpose, Date.now() + CHALLENGE_TTL_MS);
@@ -154,8 +160,8 @@ export async function handlePublic(request: Request, env: Env, url: URL): Promis
     return json({ challenge_id: id, options: { challenge, rpId: url.hostname, userVerification: 'required', timeout: 60_000 } });
   }
 
-  const b = await readJson(request, 50_000);
   try {
+    const b = await readJson(request, 50_000);
     const { id: credId, response } = credentialResponse(b);
     const challenge = await consumeChallenge(env, b.challenge_id, 'login');
     if (!challenge) return await failed();
@@ -171,7 +177,7 @@ export async function handlePublic(request: Request, env: Env, url: URL): Promis
     await run(env, 'UPDATE passkeys SET sign_count = ?, last_used_at = ? WHERE id = ?', Math.max(v.signCount, row.sign_count), nowIso(), row.id);
     return json({ ok: true }, 200, { 'set-cookie': await createSessionCookie(env, url) });
   } catch (e) {
-    if (e instanceof HttpError && e.status !== 400) throw e;
+    if (e instanceof HttpError && e.status >= 500) throw e;
     return failed();
   }
 }

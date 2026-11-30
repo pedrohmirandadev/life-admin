@@ -3,7 +3,8 @@
 import { useState, type FormEvent } from 'react';
 import { del, get, put } from '../../lib/api';
 import { fmtDate } from '../../lib/format';
-import { passkeysSupported, registerPasskey } from '../../lib/passkey-client';
+import { useRouter } from 'next/navigation';
+import { FLAG_ENROL, passkeysSupported, prepareRegistration, registerPasskey } from '../../lib/passkey-client';
 import type { PasskeyInfo, PrfEntry, Settings } from '../../shared/types';
 import { useApp } from '../../components/app-context';
 import { str } from '../../components/FormDialog';
@@ -15,7 +16,8 @@ type PasskeyRow = PasskeyInfo & { credential_id?: string };
 const when = (iso: string): string => fmtDate(iso.slice(0, 10), { day: 'numeric', month: 'short', year: 'numeric' });
 
 export default function SecurityPage() {
-  const { settings, setSettings, toast, confirm, openForm } = useApp();
+  const { settings, setSettings, toast, confirm, openForm, setVaultKey } = useApp();
+  const router = useRouter();
   const [minutes, setMinutes] = useState(String(settings.lockAfterMinutes));
   const [error, setError] = useState<string | null>(null);
   const { data, error: loadError, reload } = useLoad(async () => {
@@ -40,17 +42,28 @@ export default function SecurityPage() {
     } catch (err) { setError(err instanceof Error ? err.message : 'Could not save'); }
   }
 
-  const add = (): void => openForm({
+  const add = (): void => {
+    // Fetch the challenge now so the passkey prompt can start straight from the tap (Safari drops the gesture after a fetch).
+    const prepared = prepareRegistration().catch(() => undefined);
+    openForm({
     title: 'Add Face ID passkey',
     intro: 'Your phone will ask for Face ID. The passkey stays on your devices (and iCloud Keychain); the server keeps only its public key.',
     submitLabel: 'Continue',
     fields: [{ name: 'label', label: 'Name', value: 'Face ID', max: 60, required: true }],
     onSubmit: async (v) => {
-      await registerPasskey(str(v.label) || 'Face ID');
+      await registerPasskey(str(v.label) || 'Face ID', await prepared);
       toast('Face ID added');
       reload();
     },
   });
+  };
+
+  // Enrolling needs the passphrase (the vault key can't be read back), so lock the vault and let its screen ask.
+  const enrolVault = (): void => {
+    try { sessionStorage.setItem(FLAG_ENROL, '1'); } catch { /* the vault screen will still offer it after a passphrase unlock */ }
+    setVaultKey(null);
+    router.push('/vault');
+  };
 
   const rename = (p: PasskeyRow): void => openForm({
     title: 'Rename passkey',
@@ -71,9 +84,9 @@ export default function SecurityPage() {
     } catch (err) { toast(err instanceof Error ? err.message : 'Could not remove', 'bad'); }
   };
 
+  const supported = passkeysSupported();
   if (loadError) return <>{header}<ErrorCard error={loadError} retry={reload} /></>;
   if (!data) return <>{header}<Loading /></>;
-  const supported = passkeysSupported();
 
   return (
     <>
@@ -85,6 +98,9 @@ export default function SecurityPage() {
             sub={`Added ${when(p.created_at)} · ${p.last_used_at ? `last used ${when(p.last_used_at)}` : 'not used yet'}`}
             value={p.credential_id && data.vaultIds.has(p.credential_id) ? <Chip tone="good">Vault</Chip> : undefined}>
             <div className="actions">
+              {!(p.credential_id && data.vaultIds.has(p.credential_id)) && supported && (
+                <button className="ghost" onClick={enrolVault}>Turn on Face ID for the vault</button>
+              )}
               <button className="ghost" onClick={() => rename(p)}>Rename</button>
               <button className="ghost danger" onClick={() => void remove(p)}>Remove</button>
             </div>
