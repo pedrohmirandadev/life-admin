@@ -4,6 +4,7 @@ import { addMonthsClamp, diffDays, todayIn, tzOffsetMinutes, isValidDate, months
 import { expand, monthlyOnDay, yearlyOn, parseRRule } from '../worker/core/recurrence.ts';
 import { requiredMonthlyDeposit, splitEven, parseRate } from '../worker/core/money.ts';
 import { expandItems, makeItem } from '../worker/core/timed-items.ts';
+import { createSessionCookie, sessionState, refreshSessionCookie, isAuthenticated } from '../worker/core/auth.ts';
 
 test('dates: month math clamps to month end', () => {
   assert.equal(addMonthsClamp('2027-01-31', 1), '2027-02-28');
@@ -75,4 +76,64 @@ test('timed items: expansion dedupes, sorts and keeps stable ids', () => {
   const out = expandItems([a, b, b], '2027-01-01', '2027-12-31');
   assert.deepEqual(out.map((x) => x.id), ['vault:d1:doc_expiry', 'gifts:o1:occasion:2027-03-14']);
   assert.equal(out[1].seriesId, 'gifts:o1:occasion');
+});
+
+// ---- idle-lock sessions (v3) ------------------------------------------------------
+const AUTH_ENV = { DB: {} as never, VAULT: {} as never, APP_PASSWORD: 'pw', SESSION_SECRET: 's'.repeat(40) };
+const AUTH_URL = new URL('https://life.example.workers.dev/api/goals');
+const withCookie = (setCookie: string): Request =>
+  new Request(AUTH_URL, { headers: { cookie: setCookie.split(';')[0]! } });
+const cookieParts = (setCookie: string): string[] => setCookie.split(';')[0]!.split('=')[1]!.split('.');
+
+async function signRaw(secret: string, data: string): Promise<string> {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(data)));
+  return btoa(String.fromCharCode(...sig)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+}
+
+test('idle boundaries', async () => {
+  const now = Date.parse('2026-12-01T12:00:00Z');
+  const state = async (createdAt: number, at = now): Promise<string> =>
+    sessionState(withCookie(await createSessionCookie(AUTH_ENV, AUTH_URL, createdAt)), AUTH_ENV, 5, at);
+  assert.equal(await state(now - 300_000), 'ok');
+  assert.equal(await state(now - 300_001), 'locked');
+  assert.equal(await state(now + 120_000), 'locked', 'lastActive in the future is locked');
+  assert.equal(await state(now - 31 * 86400000), 'none', 'past absExp');
+  assert.equal(await sessionState(new Request(AUTH_URL), AUTH_ENV, 5, now), 'none', 'no cookie');
+
+  // A genuine v1 cookie (old format) is locked, a forged one is nothing.
+  const exp = String(now + 86400000);
+  const v1 = `la_s=v1.${exp}.${await signRaw(AUTH_ENV.SESSION_SECRET, `v1.${exp}`)}`;
+  assert.equal(await sessionState(withCookie(v1), AUTH_ENV, 5, now), 'locked');
+  assert.equal(await sessionState(withCookie(`la_s=v1.${exp}.AAAA`), AUTH_ENV, 5, now), 'none');
+
+  // Tampered signature, or tampered lastActive under the old signature.
+  const good = (await createSessionCookie(AUTH_ENV, AUTH_URL, now)).split(';')[0]!;
+  assert.equal(await sessionState(withCookie(good.slice(0, -2) + 'AA'), AUTH_ENV, 5, now), 'none');
+  const [v, abs, , sig] = good.split('=')[1]!.split('.');
+  assert.equal(await sessionState(withCookie(`la_s=${v}.${abs}.${now + 1}.${sig}`), AUTH_ENV, 5, now), 'none');
+  assert.equal(await isAuthenticated(withCookie(good), AUTH_ENV, 5, now), true);
+  assert.equal(await isAuthenticated(withCookie(good), AUTH_ENV, 5, now + 300_001), false);
+});
+
+test('refresh keeps absExp', async () => {
+  const created = Date.parse('2026-12-01T12:00:00Z');
+  const first = await createSessionCookie(AUTH_ENV, AUTH_URL, created);
+  const [, absExp, lastActive] = cookieParts(first);
+  assert.equal(absExp, String(created + 30 * 86400000));
+  assert.equal(lastActive, String(created));
+  assert.equal(await refreshSessionCookie(withCookie(first), AUTH_ENV, AUTH_URL, created + 29_999), null, 'refreshed < 30 s ago');
+
+  const now = created + 120_000;
+  const next = await refreshSessionCookie(withCookie(first), AUTH_ENV, AUTH_URL, now);
+  assert.ok(next);
+  const [ver, abs2, last2] = cookieParts(next);
+  assert.equal(ver, 'v2');
+  assert.equal(abs2, absExp, 'absolute expiry never moves');
+  assert.equal(last2, String(now));
+  assert.match(next, /HttpOnly/);
+  assert.match(next, /SameSite=Strict/);
+  assert.match(next, /Secure/);
+  assert.equal(await sessionState(withCookie(next), AUTH_ENV, 5, now + 300_000), 'ok');
+  assert.equal(await refreshSessionCookie(withCookie(first.slice(0, 20)), AUTH_ENV, AUTH_URL, now), null, 'invalid cookie is never refreshed');
 });

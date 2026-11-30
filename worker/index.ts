@@ -2,9 +2,10 @@
 // everything else is the Next.js static export in ./out (served by the ASSETS binding).
 
 import { Router } from './core/router.ts';
-import { HttpError, json, readJson, str, bool, badRequest, withSecurityHeaders } from './core/http.ts';
+import { HttpError, json, readJson, str, bool, int, badRequest, withSecurityHeaders } from './core/http.ts';
 import {
-  assertConfigured, isAuthenticated, checkPassword, createSessionCookie, clearSessionCookie, assertSameOrigin, authenticateBearer,
+  assertConfigured, sessionState, refreshSessionCookie, checkPassword, createSessionCookie, clearSessionCookie, assertSameOrigin,
+  authenticateBearer,
 } from './core/auth.ts';
 import { getSettings, setSetting } from './core/db.ts';
 import { isValidTimeZone } from './core/dates.ts';
@@ -23,6 +24,7 @@ import * as bcb from './integrations/bcb.ts';
 import * as push from './integrations/push.ts';
 import * as shortcuts from './integrations/shortcuts.ts';
 import type { Env, ExecutionContext, ScheduledController } from './env.ts';
+import type { Settings } from '../shared/types.ts';
 
 /** Every module that has dates. Add a provider here and it shows up in the agenda and Apple Calendar. */
 export const providers: TimedItemProvider[] = [finance.provider, goals.provider, vault.provider, reminders.provider, gifts.provider];
@@ -61,6 +63,7 @@ function buildRouter(): Router {
       }
       await setSetting(env, 'monthlyIncomeMinor', v);
     }
+    if ('lockAfterMinutes' in b) await setSetting(env, 'lockAfterMinutes', int(b, 'lockAfterMinutes', { min: 1, max: 60 }));
     return json({ settings: await getSettings(env) });
   });
 
@@ -100,7 +103,10 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   assertSameOrigin(request, url, env.DEV_ALLOWED_ORIGIN);
 
   if (url.pathname === '/api/session') {
-    return json({ authenticated: await isAuthenticated(request, env) });
+    const settings = await getSettings(env);
+    const state = await sessionState(request, env, settings.lockAfterMinutes);
+    const refreshed = state === 'ok' ? await refreshSessionCookie(request, env, url) : null;
+    return json({ authenticated: state === 'ok', locked: state === 'locked' }, 200, refreshed ? { 'set-cookie': refreshed } : {});
   }
   if (url.pathname === '/api/login' && request.method === 'POST') {
     const b = await readJson(request, 10_000);
@@ -124,15 +130,24 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     return dispatch(request, env, url);
   }
 
-  if (!(await isAuthenticated(request, env))) throw new HttpError(401, 'Please log in');
-  return dispatch(request, env, url);
+  // Cookie session with idle lock: idle > settings.lockAfterMinutes → 401 { locked: true }.
+  const settings = await getSettings(env);
+  const state = await sessionState(request, env, settings.lockAfterMinutes);
+  if (state === 'locked') return json({ error: 'Locked', locked: true }, 401);
+  if (state !== 'ok') throw new HttpError(401, 'Please log in');
+  const res = await dispatch(request, env, url, settings);
+  const refreshed = await refreshSessionCookie(request, env, url);
+  if (!refreshed) return res;
+  const out = new Response(res.body, res); // copy: headers of some responses are immutable
+  out.headers.append('set-cookie', refreshed);
+  return out;
 }
 
-async function dispatch(request: Request, env: Env, url: URL): Promise<Response> {
+async function dispatch(request: Request, env: Env, url: URL, known?: Settings): Promise<Response> {
   const m = router.match(request.method, url.pathname);
   if (!m) throw new HttpError(404, 'Unknown API route');
   if ('methodNotAllowed' in m) throw new HttpError(405, 'Method not allowed');
-  const settings = await getSettings(env);
+  const settings = known ?? await getSettings(env);
   return m.handler({ request, env, url, params: m.params, settings });
 }
 

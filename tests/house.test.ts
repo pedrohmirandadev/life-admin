@@ -350,7 +350,7 @@ test('house API: defaults, save plan, simulate, scenarios, validation', async ()
 
 test('house nudges: fgts_update after 35 days; goal_behind; ids are stable', async () => {
   const { nudgeProvider } = await import('../worker/modules/house.ts');
-  const settings = { currency: 'BRL', locale: 'pt-BR', timezone: 'America/Sao_Paulo', privacyMode: false };
+  const settings = { currency: 'BRL', locale: 'pt-BR', timezone: 'America/Sao_Paulo', privacyMode: false, lockAfterMinutes: 5 };
   await env.DB.prepare("UPDATE house_plan SET fgts_balance_date = '2020-01-01' WHERE id = 'main'").run();
   const a = await nudgeProvider.listNudges(env, settings);
   const b = await nudgeProvider.listNudges(env, settings);
@@ -464,7 +464,7 @@ test('goal_behind: only for the house goal, stable id, not for a user following 
   const saved = env; env = { ...env, DB };
   try {
     const { nudgeProvider } = await import('../worker/modules/house.ts');
-    const settings = { currency: 'BRL', locale: 'pt-BR', timezone: 'America/Sao_Paulo', privacyMode: false };
+    const settings = { currency: 'BRL', locale: 'pt-BR', timezone: 'America/Sao_Paulo', privacyMode: false, lockAfterMinutes: 5 };
     const month = new Intl.DateTimeFormat('en-CA', { timeZone: settings.timezone, year: 'numeric', month: '2-digit' }).format(new Date()).slice(0, 7);
     const mk = async (name: string, deposit: 'needed' | 0): Promise<string> => {
       const g = (await call('POST', '/api/goals', { name, target_minor: 10_000_000, start_minor: 0, start_month: month, target_month: addMonthsToKey(month, 11), monthly_return: '0.01' })).data.goal;
@@ -490,7 +490,7 @@ test('goal_behind: only for the house goal, stable id, not for a user following 
 
 test('fgts_update action only re-stamps the date (no stale balance sent)', async () => {
   const { nudgeProvider } = await import('../worker/modules/house.ts');
-  const settings = { currency: 'BRL', locale: 'pt-BR', timezone: 'America/Sao_Paulo', privacyMode: false };
+  const settings = { currency: 'BRL', locale: 'pt-BR', timezone: 'America/Sao_Paulo', privacyMode: false, lockAfterMinutes: 5 };
   await env.DB.prepare("UPDATE house_plan SET fgts_balance_date = '2020-01-01' WHERE id = 'main'").run();
   const f = (await nudgeProvider.listNudges(env, settings)).find((n) => n.kind === 'fgts_update')!;
   assert.deepEqual(f.actions[0]!.body, { fgts_confirm: true });

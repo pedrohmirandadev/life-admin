@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { handle } from '../worker/index.ts';
 import { createD1, applyMigrations, createR2 } from '../scripts/shims.ts';
 import { buildIcs, foldLine, escapeText } from '../worker/integrations/calendar.ts';
+import { createSessionCookie } from '../worker/core/auth.ts';
 import type { Env } from '../worker/env.ts';
 
 const ORIGIN = 'https://life.example.workers.dev';
@@ -58,6 +59,65 @@ test('auth: cross-site writes and tampered cookies are blocked', async () => {
   cookie = saved.slice(0, -2) + 'AA';
   assert.equal((await call('GET', '/api/goals')).status, 401);
   cookie = saved;
+});
+
+test('app lock: idle session returns 401 locked, password login reopens it', async () => {
+  const saved = cookie;
+  const url = new URL(ORIGIN);
+  const cfg = env as Env & { APP_PASSWORD: string; SESSION_SECRET: string };
+
+  // Idle for 6 minutes with the default 5-minute limit → locked.
+  cookie = (await createSessionCookie(cfg, url, Date.now() - 360_000)).split(';')[0]!;
+  const locked = await call('GET', '/api/goals');
+  assert.equal(locked.status, 401);
+  assert.equal(locked.data.locked, true);
+  assert.equal(locked.data.error, 'Locked');
+  assert.deepEqual((await call('GET', '/api/session')).data, { authenticated: false, locked: true });
+
+  // No cookie at all → not locked, just logged out.
+  cookie = '';
+  assert.deepEqual((await call('GET', '/api/session')).data, { authenticated: false, locked: false });
+  const out = await call('GET', '/api/goals');
+  assert.equal(out.status, 401);
+  assert.notEqual(out.data.locked, true);
+
+  // The password reopens it.
+  const login = await call('POST', '/api/login', { password: 'correct horse battery' });
+  assert.equal(login.status, 200);
+  cookie = (login.res.headers.get('set-cookie') ?? '').split(';')[0]!;
+  assert.equal((await call('GET', '/api/goals')).status, 200);
+  assert.deepEqual((await call('GET', '/api/session')).data, { authenticated: true, locked: false });
+
+  // Activity re-issues the cookie with a fresh lastActive, keeping the absolute expiry.
+  const created = Date.now() - 60_000;
+  cookie = (await createSessionCookie(cfg, url, created)).split(';')[0]!;
+  const active = await call('GET', '/api/goals');
+  assert.equal(active.status, 200);
+  const sc = active.res.headers.get('set-cookie') ?? '';
+  const [ver, abs, last] = sc.split(';')[0]!.split('=')[1]!.split('.');
+  assert.equal(ver, 'v2');
+  assert.equal(abs, String(created + 30 * 86400000));
+  assert.ok(Number(last) >= created + 60_000);
+  assert.match(sc, /HttpOnly/);
+
+  // Bearer (Siri) and the calendar feed never use the session.
+  cookie = '';
+  assert.equal((await call('GET', '/api/siri/summary')).status, 401);
+  cookie = saved;
+});
+
+test('settings: lockAfterMinutes 0 and 61 rejected, 10 accepted', async () => {
+  assert.equal((await call('GET', '/api/settings')).data.settings.lockAfterMinutes, 5);
+  for (const bad of [0, 61, 2.5, '10', -1]) {
+    const r = await call('PUT', '/api/settings', { lockAfterMinutes: bad });
+    assert.equal(r.status, 400, `lockAfterMinutes ${String(bad)} must be rejected`);
+  }
+  assert.equal((await call('GET', '/api/settings')).data.settings.lockAfterMinutes, 5);
+  const ok = await call('PUT', '/api/settings', { lockAfterMinutes: 10 });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.data.settings.lockAfterMinutes, 10);
+  assert.equal((await call('GET', '/api/settings')).data.settings.lockAfterMinutes, 10);
+  assert.equal((await call('PUT', '/api/settings', { lockAfterMinutes: 5 })).status, 200);
 });
 
 test('goals: house fund plan matches the spreadsheet and re-plans after deposits', async () => {

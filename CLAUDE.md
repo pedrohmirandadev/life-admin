@@ -52,6 +52,21 @@ all linked to **Apple Calendar**.
 - Push: Web Push with VAPID keys (secrets), hourly Cron (`5 * * * *`), sent once per alert/nudge (`push_log`).
 - Siri: Shortcuts call `/api/siri/*` with a revocable bearer key (hash stored); keys never open the rest of the API.
 - No shared access: single user only.
+- v3 **Upkeep hubs**: one shared upkeep engine (`worker/modules/upkeep*.ts`, module `upkeep`) for home, car and health
+  under More ("Home & Car", "Health"). Items repeat every N months or N km (whichever first), or follow a fixed RRULE,
+  or happen once; "Done" logs date/cost/km/notes and moves the next due date. Health items belong to me or a `people`
+  row (shared with gifts; deleting a person cascades). Health TimedItems use generic titles unless `show_details`.
+  Upkeep costs are never written to finance (imports already record the spending).
+- v3 **Renewals** is a view, not a store: upkeep `renewal_due` + vault `doc_expiry`/`doc_renewal_start` from the
+  TimedItem aggregator (finance subscription renewals excluded).
+- v3 **Watchlist**: films/series via **TMDB** (posters, BR streaming providers). `TMDB_API_KEY` is a Worker secret
+  (`npx wrangler secret put TMDB_API_KEY`), proxied by the Worker, never sent to the browser or logged. Without it,
+  manual add by name still works. Weekly provider refresh in the hourly Cron. TMDB/JustWatch attribution on the page.
+- v3 **Face ID = passkeys** (WebAuthn, zero-dep verifier): passkey login beside the password; vault unlock via the
+  WebAuthn **PRF** extension wrapping the master key client-side (passphrase always works as recovery).
+- v3 **Idle app lock**: the session cookie (`v2.<absExp>.<lastActive>`) locks after `settings.lockAfterMinutes` idle
+  (1–60, **default 5**); locked API calls get `401 { locked: true }`; Face ID or the password reopens it. Absolute
+  session limit stays 30 days. Bearer (Siri), the calendar feed, push and Cron are not affected.
 
 ## Code conventions
 - `shared/types.ts` = API types used by both Worker and app. Change it first when an API changes.
@@ -63,5 +78,7 @@ all linked to **Apple Calendar**.
 
 ## Status
 v1 (TypeScript + Next.js) built: goals, finance, bills, vault, reminders, gifts, calendar feed, PWA.
-v2 in progress (CONTRACTS.md "v2"): accounts + Nubank/OFX import, budgets, forecast, subscription nudges,
+v2 built (CONTRACTS.md "v2"): accounts + Nubank/OFX import, budgets, forecast, subscription nudges,
 house simulator + FGTS + CDI, push notifications, Siri/Shortcuts, iOS-style UI.
+v3 in progress (CONTRACTS.md "v3", plan `docs/superpowers/plans/2026-11-30-upkeep-watchlist-faceid.md`): contract
+frozen and idle-lock sessions done (Task 0); upkeep hubs + renewals, watchlist, passkeys/Face ID to be built.

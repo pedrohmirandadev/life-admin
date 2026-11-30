@@ -37,17 +37,38 @@ export function assertConfigured(env: Env): asserts env is ConfiguredEnv {
   }
 }
 
-export async function createSessionCookie(env: ConfiguredEnv, url: URL, now = Date.now()): Promise<string> {
-  const exp = now + SESSION_DAYS * 86400000;
-  const payload = `v1.${exp}`;
-  const sig = await hmac(env.SESSION_SECRET, payload);
+// Session cookie v2: `v2.<absExp>.<lastActive>.<sig>` (HMAC over `v2.<absExp>.<lastActive>`).
+// absExp = hard 30-day limit; lastActive = last authenticated API call. Idle longer than the
+// user's `lockAfterMinutes` → 'locked' (Face ID or the password reopens it).
+const IDLE_REFRESH_MS = 30_000;
+const CLOCK_SKEW_MS = 60_000;
+export const DEFAULT_LOCK_MINUTES = 5;
+
+/** The idle limit actually enforced: an integer 1–60, anything else (corrupt setting) → the default. */
+export function lockLimitMinutes(v: unknown): number {
+  return typeof v === 'number' && Number.isSafeInteger(v) && v >= 1 && v <= 60 ? v : DEFAULT_LOCK_MINUTES;
+}
+
+export type SessionState = 'ok' | 'locked' | 'none';
+
+function cookieAttrs(url: URL, maxAgeSeconds: number): string {
   const secure = url.protocol === 'https:' ? '; Secure' : '';
-  return `${COOKIE}=${payload}.${sig}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${SESSION_DAYS * 86400}${secure}`;
+  return `; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAgeSeconds}${secure}`;
+}
+
+async function signedCookie(env: ConfiguredEnv, url: URL, absExp: number, lastActive: number, now: number): Promise<string> {
+  const payload = `v2.${absExp}.${lastActive}`;
+  const sig = await hmac(env.SESSION_SECRET, payload);
+  const maxAge = Math.max(0, Math.floor((absExp - now) / 1000));
+  return `${COOKIE}=${payload}.${sig}${cookieAttrs(url, maxAge)}`;
+}
+
+export async function createSessionCookie(env: ConfiguredEnv, url: URL, now = Date.now()): Promise<string> {
+  return signedCookie(env, url, now + SESSION_DAYS * 86400000, now, now);
 }
 
 export function clearSessionCookie(url: URL): string {
-  const secure = url.protocol === 'https:' ? '; Secure' : '';
-  return `${COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secure}`;
+  return `${COOKIE}=${cookieAttrs(url, 0)}`;
 }
 
 function readCookie(request: Request, name: string): string | null {
@@ -59,15 +80,63 @@ function readCookie(request: Request, name: string): string | null {
   return null;
 }
 
-export async function isAuthenticated(request: Request, env: ConfiguredEnv, now = Date.now()): Promise<boolean> {
+type ParsedSession =
+  | { v: 'v1'; absExp: number }
+  | { v: 'v2'; absExp: number; lastActive: number };
+
+/** Parses and verifies the session cookie (signature + absolute expiry). Null = no usable session. */
+async function readSession(request: Request, env: ConfiguredEnv, now: number): Promise<ParsedSession | null> {
   const raw = readCookie(request, COOKIE);
-  if (!raw) return false;
+  if (!raw) return null;
   const parts = raw.split('.');
-  if (parts.length !== 3 || parts[0] !== 'v1') return false;
-  const exp = Number(parts[1]);
-  if (!Number.isFinite(exp) || exp < now) return false;
-  const expected = await hmac(env.SESSION_SECRET, `v1.${parts[1]}`);
-  return safeEqual(env.SESSION_SECRET, expected, parts[2] ?? '');
+  const isInt = (x: string | undefined): boolean => typeof x === 'string' && /^\d{1,16}$/.test(x);
+  let payload: string;
+  let sig: string;
+  let parsed: ParsedSession;
+  if (parts[0] === 'v2' && parts.length === 4 && isInt(parts[1]) && isInt(parts[2])) {
+    payload = parts.slice(0, 3).join('.');
+    sig = parts[3]!;
+    parsed = { v: 'v2', absExp: Number(parts[1]), lastActive: Number(parts[2]) };
+  } else if (parts[0] === 'v1' && parts.length === 3 && isInt(parts[1])) {
+    payload = parts.slice(0, 2).join('.');
+    sig = parts[2]!;
+    parsed = { v: 'v1', absExp: Number(parts[1]) };
+  } else {
+    return null;
+  }
+  if (parsed.absExp < now) return null;
+  const expected = await hmac(env.SESSION_SECRET, payload);
+  if (!(await safeEqual(env.SESSION_SECRET, expected, sig))) return null;
+  return parsed;
+}
+
+/**
+ * 'none' = no cookie, bad signature or past the absolute expiry; 'locked' = valid but idle for more than
+ * `lockAfterMinutes`, lastActive more than a minute in the future, or an old v1 cookie; 'ok' otherwise.
+ */
+export async function sessionState(request: Request, env: ConfiguredEnv, lockAfterMinutes: number, now = Date.now()): Promise<SessionState> {
+  const s = await readSession(request, env, now);
+  if (!s) return 'none';
+  if (s.v === 'v1') return 'locked';
+  if (s.lastActive > now + CLOCK_SKEW_MS) return 'locked';
+  if (now - s.lastActive > lockLimitMinutes(lockAfterMinutes) * 60_000) return 'locked';
+  return 'ok';
+}
+
+/**
+ * A new cookie with the same absolute expiry and lastActive = now, or null when the current cookie is not a
+ * valid v2 session or was refreshed less than 30 s ago. Callers check `sessionState` first (this does not unlock).
+ */
+export async function refreshSessionCookie(request: Request, env: ConfiguredEnv, url: URL, now = Date.now()): Promise<string | null> {
+  const s = await readSession(request, env, now);
+  if (!s || s.v !== 'v2') return null;
+  if (now - s.lastActive < IDLE_REFRESH_MS) return null;
+  return signedCookie(env, url, s.absExp, now, now);
+}
+
+/** True only for an unlocked, valid session. */
+export async function isAuthenticated(request: Request, env: ConfiguredEnv, lockAfterMinutes = DEFAULT_LOCK_MINUTES, now = Date.now()): Promise<boolean> {
+  return (await sessionState(request, env, lockAfterMinutes, now)) === 'ok';
 }
 
 export async function checkPassword(env: ConfiguredEnv, password: unknown): Promise<boolean> {

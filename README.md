@@ -62,6 +62,7 @@ node scripts/vapid-keys.ts                          # prints a key pair for push
 npx wrangler secret put VAPID_PUBLIC_KEY
 npx wrangler secret put VAPID_PRIVATE_KEY
 npx wrangler secret put VAPID_SUBJECT               # e.g. mailto:you@example.com
+npx wrangler secret put TMDB_API_KEY                # optional: TMDB v4 "API Read Access Token" for watchlist search
 npm run deploy                                      # next build + wrangler deploy → https://life-admin.<you>.workers.dev
 ```
 Then on your iPhone: open that link in **Safari → Share → Add to Home Screen**.
@@ -75,7 +76,7 @@ push and pull request, and on every push to `main` it applies new D1 migrations 
 - `CLOUDFLARE_API_TOKEN`: Cloudflare dashboard → My Profile → API Tokens → Create Token → template
   **Edit Cloudflare Workers**, then add the permission **Account · D1 · Edit**.
 - `CLOUDFLARE_ACCOUNT_ID`: Cloudflare dashboard → Workers & Pages (shown on the right).
-The secrets `APP_PASSWORD`, `SESSION_SECRET` and the VAPID keys stay in Cloudflare (`wrangler secret put`), not in GitHub.
+The secrets `APP_PASSWORD`, `SESSION_SECRET`, the VAPID keys and `TMDB_API_KEY` stay in Cloudflare (`wrangler secret put`), not in GitHub.
 
 ## Free-tier fit
 Workers 100k requests/day · D1 500 MB · R2 10 GB · Cron Triggers included (one hourly job). Apple delivers web push for free;
