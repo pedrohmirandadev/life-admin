@@ -5,7 +5,7 @@
 //   the data key is stored wrapped (encrypted) by the master key
 //   every encryption uses a fresh random 96-bit IV; additional data binds each blob to its role
 
-import type { VaultDoc, VaultMeta } from '../shared/types.ts';
+import type { PrfEntry, VaultDoc, VaultMeta } from '../shared/types.ts';
 
 const subtle = globalThis.crypto.subtle;
 const enc = new TextEncoder(), dec = new TextDecoder();
@@ -113,4 +113,65 @@ export async function decryptFile(master: CryptoKey, doc: DocKeys, cipherBytes: 
   if (!doc.file_iv) throw new Error('This document has no file');
   const dataKey = await unwrapDataKey(master, doc);
   return subtle.decrypt({ name: 'AES-GCM', iv: fromB64(doc.file_iv), additionalData: aad('file') }, dataKey, cipherBytes);
+}
+
+// ---- Face ID (passkey PRF) unlock ------------------------------------------------------------
+// The master key bits are the same 256 bits PBKDF2 gives the passphrase path. After one passphrase
+// unlock the browser wraps them with a key derived from the passkey's PRF output:
+//   wrapKey = HKDF-SHA256(prfOutput, salt = empty, info = "life-admin vault prf v1") → AES-GCM-256
+//   AAD     = "prf-v1:" + vaultSalt + ":" + credentialId   (a wrap for another vault or passkey never opens)
+// The server only stores the wrapped blob; the PRF output and the raw bits never leave the browser,
+// and callers zero the bits right after use.
+const PRF_INFO = 'life-admin vault prf v1';
+const prfAad = (vaultSalt: string, credentialId: string): Uint8Array<ArrayBuffer> => enc.encode(`prf-v1:${vaultSalt}:${credentialId}`);
+
+
+/** The raw 256-bit master key bits (callers must `fill(0)` them after use). Throws "Wrong passphrase". */
+export async function deriveMasterBits(passphrase: string, setup: { salt?: string; iterations?: string | number; check_iv?: string; check_ct?: string }): Promise<Uint8Array<ArrayBuffer>> {
+  if (!setup.salt || !setup.iterations || !setup.check_iv || !setup.check_ct) throw new Error('Vault is not set up');
+  const base = await subtle.importKey('raw', enc.encode(passphrase.normalize('NFKC')), 'PBKDF2', false, ['deriveBits']);
+  const bits = new Uint8Array(await subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: fromB64(setup.salt), iterations: Number(setup.iterations) }, base, 256));
+  try {
+    const key = await subtle.importKey('raw', bits, 'AES-GCM', false, ['decrypt']);
+    const pt = await subtle.decrypt({ name: 'AES-GCM', iv: fromB64(setup.check_iv), additionalData: aad('check') }, key, fromB64(setup.check_ct));
+    if (dec.decode(pt) !== CHECK) throw new Error('mismatch');
+  } catch {
+    bits.fill(0);
+    throw new Error('Wrong passphrase');
+  }
+  return bits;
+}
+
+/** The vault master key from its raw bits. Non-extractable, so page scripts can never read it back. */
+export function importMasterKey(bits: Uint8Array): Promise<CryptoKey> {
+  if (bits.length !== 32) throw new Error('Bad key length');
+  return subtle.importKey('raw', bits as Uint8Array<ArrayBuffer>, 'AES-GCM', false, ['encrypt', 'decrypt']);
+}
+
+async function prfWrapKey(prfOutput: ArrayBuffer): Promise<CryptoKey> {
+  if (prfOutput.byteLength < 32) throw new Error('Bad PRF output');
+  const base = await subtle.importKey('raw', prfOutput, 'HKDF', false, ['deriveKey']);
+  return subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: enc.encode(PRF_INFO) }, base,
+    { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+
+export async function wrapMasterBits(bits: Uint8Array, prfOutput: ArrayBuffer, vaultSalt: string, credentialId: string, prfSalt: string): Promise<PrfEntry> {
+  const key = await prfWrapKey(prfOutput);
+  const iv = newIv();
+  const wrapped = await subtle.encrypt({ name: 'AES-GCM', iv, additionalData: prfAad(vaultSalt, credentialId) }, key, bits as Uint8Array<ArrayBuffer>);
+  return { credential_id: credentialId, prf_salt: prfSalt, iv: toB64(iv), wrapped: toB64(wrapped) };
+}
+
+/** Unwrap with the PRF output → the vault master key (non-extractable). Throws if the output, vault or passkey is wrong. */
+export async function unwrapWithPrf(entry: PrfEntry, prfOutput: ArrayBuffer, vaultSalt: string): Promise<CryptoKey> {
+  let bits: Uint8Array | null = null;
+  try {
+    const key = await prfWrapKey(prfOutput);
+    bits = new Uint8Array(await subtle.decrypt({ name: 'AES-GCM', iv: fromB64(entry.iv), additionalData: prfAad(vaultSalt, entry.credential_id) }, key, fromB64(entry.wrapped)));
+    return await importMasterKey(bits);
+  } catch {
+    throw new Error('Face ID could not unlock the vault');
+  } finally {
+    bits?.fill(0);
+  }
 }

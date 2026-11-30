@@ -20,7 +20,9 @@ interface PasskeyRow {
   label: string; prf_enabled: number; created_at: string; last_used_at: string | null;
 }
 
-const info = (r: PasskeyRow): PasskeyInfo => ({
+// credential_id is an addition to PasskeyInfo (not a secret; lets the Security page match vault Face ID entries).
+const info = (r: PasskeyRow): PasskeyInfo & { credential_id: string } => ({
+  credential_id: r.credential_id,
   id: r.id, label: r.label, prf_enabled: r.prf_enabled === 1, created_at: r.created_at, last_used_at: r.last_used_at,
 });
 
