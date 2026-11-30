@@ -91,7 +91,8 @@ function DetailSheet({ item, onChanged }: { item: WatchItem; onChanged: () => vo
 
   const save = (): Promise<void> => guard(async () => {
     const body: Record<string, string | number | null> = { status, rating, notes: notes || null };
-    if (watchedOn || cur.watched_on) body.watched_on = watchedOn || null;
+    if (status === 'watched') body.watched_on = watchedOn || null;
+    else if (cur.status === 'watched') body.watched_on = null;
     if (cur.media === 'tv') body.progress = progress || null;
     await put(`/api/watchlist/${cur.id}`, body);
     toast('Saved');

@@ -75,14 +75,14 @@ export function register(router: Router, deps: { fetch?: typeof fetch } = {}): v
     return json({ items: rows.map(toItem) });
   });
 
-  router.get('/api/watchlist/search', async ({ env, url }) => {
+  router.get('/api/watchlist/search', async ({ env, url, settings }) => {
     const q = (url.searchParams.get('q') ?? '').trim();
     if (q.length < 2 || q.length > 100) throw badRequest('Type 2 to 100 characters to search');
     const token = key(env);
-    return json({ results: await viaTmdb(searchTitles(token, q, f)) });
+    return json({ results: await viaTmdb(searchTitles(token, q, f, settings.locale)) });
   });
 
-  router.post('/api/watchlist', async ({ request, env }) => {
+  router.post('/api/watchlist', async ({ request, env, settings }) => {
     const b = await readJson(request, 10_000);
     const media = oneOf(b, 'media', MEDIA);
     const status = oneOf(b, 'status', STATUSES, { required: false }) ?? 'want';
@@ -93,7 +93,7 @@ export function register(router: Router, deps: { fetch?: typeof fetch } = {}): v
     if (tmdbId !== null) {
       if (await first(env, 'SELECT 1 FROM watchlist WHERE tmdb_id = ? AND media = ?', tmdbId, media)) throw new HttpError(409, 'Already on your list');
       const token = key(env);
-      d = await viaTmdb(getDetails(token, media, tmdbId, f));
+      d = await viaTmdb(getDetails(token, media, tmdbId, f, settings.locale));
       checked = todayIn((await getSettings(env)).timezone);
     } else {
       d = {
@@ -124,6 +124,8 @@ export function register(router: Router, deps: { fetch?: typeof fetch } = {}): v
     const today = todayIn(settings.timezone);
     if (watchedOn && watchedOn > today) throw badRequest("Watched date can't be in the future");
     if (status === 'watched' && !watchedOn) watchedOn = today;
+    // Leaving Watched clears the date (the rating stays), unless the caller sent one explicitly.
+    if (status !== 'watched' && status !== cur.status && !('watched_on' in b)) watchedOn = null;
     const progress = 'progress' in b ? str(b, 'progress', { required: false, max: 60 }) : cur.progress;
     const notes = 'notes' in b ? str(b, 'notes', { required: false, max: 4000 }) : cur.notes;
     await run(env, 'UPDATE watchlist SET status = ?, rating = ?, watched_on = ?, progress = ?, notes = ?, updated_at = ? WHERE id = ?',
