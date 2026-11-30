@@ -39,9 +39,9 @@ function ItemDetail() {
         action={<button className="ghost" onClick={() => act.editItem(item, vehicle)}>Edit</button>} />
       <Group>
         <Row title="Status" value={<StatusPill status={item.status} />} />
-        <Row title="Next due" value={dueText(item, today)} sub={item.next_due_date ? fmtDate(item.next_due_date, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }) : undefined} />
+        <Row title="Next due" value={dueText(item, today, settings.locale)} sub={item.next_due_date ? fmtDate(item.next_due_date, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }) : undefined} />
         <Row title="Schedule" value={SCHEDULE_TEXT[item.schedule]}
-          sub={[item.interval_months ? `every ${item.interval_months} months` : null, item.interval_km ? `every ${fmtKm(item.interval_km)}` : null].filter(Boolean).join(' or ') || undefined} />
+          sub={[item.interval_months ? `every ${item.interval_months} months` : null, item.interval_km ? `every ${fmtKm(item.interval_km, settings.locale)}` : null].filter(Boolean).join(' or ') || undefined} />
         <Row title="Last done" value={item.last_done_on ? fmtDate(item.last_done_on, { day: 'numeric', month: 'short', year: 'numeric' }) : '—'} />
         {item.is_renewal === 1 && <Row title="Renewal" value="Listed in Renewals" />}
         {item.area === 'health' && <Row title="Calendar text" value={item.show_details ? 'Shows details' : 'Generic'} />}
@@ -54,7 +54,7 @@ function ItemDetail() {
       <Group>
         {log.length ? log.map((l) => (
           <Row key={l.id} title={fmtDate(l.done_on, { day: 'numeric', month: 'short', year: 'numeric' })}
-            sub={[l.odometer_km !== null ? fmtKm(l.odometer_km) : null, l.notes].filter(Boolean).join(' · ') || undefined}
+            sub={[l.odometer_km !== null ? fmtKm(l.odometer_km, settings.locale) : null, l.notes].filter(Boolean).join(' · ') || undefined}
             value={l.cost_minor !== null ? formatMoney(l.cost_minor, l.currency ?? settings.currency, settings.locale) : undefined} />
         )) : <Empty>Not done yet.</Empty>}
       </Group>

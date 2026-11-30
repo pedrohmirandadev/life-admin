@@ -15,7 +15,7 @@ const AREAS: Area[] = ['home', 'car', 'health'];
 function UpkeepHub() {
   const params = useSearchParams();
   const router = useRouter();
-  const { today } = useApp();
+  const { today, settings } = useApp();
   const raw = params?.get('area') ?? '';
   const area: Area = (AREAS as string[]).includes(raw) ? (raw as Area) : 'home';
   const { data, error, reload } = useLoad(async () => {
@@ -42,7 +42,7 @@ function UpkeepHub() {
   const open = (i: UpkeepItemView): void => router.push(`/upkeep/item?id=${encodeURIComponent(i.id)}`);
 
   const itemRow = (i: UpkeepItemView, vehicle: boolean) => (
-    <Row key={i.id} title={i.title} sub={`${dueText(i, today)} · ${lastDoneText(i)}`} value={<StatusPill status={i.status} />} onClick={() => open(i)}>
+    <Row key={i.id} title={i.title} sub={`${dueText(i, today, settings.locale)} · ${lastDoneText(i)}`} value={<StatusPill status={i.status} />} onClick={() => open(i)}>
       <div className="actions">
         <button className="secondary" onClick={() => act.done(i, vehicle)}>Done</button>
       </div>
@@ -85,7 +85,7 @@ function UpkeepHub() {
               <Group>
                 {vehicle && (
                   <Row title="Odometer" sub={a.odometer_on ? `Read on ${fmtDate(a.odometer_on, { day: 'numeric', month: 'short' })}` : 'No reading yet'}
-                    value={a.odometer_km !== null ? fmtKm(a.odometer_km) : '—'} onClick={() => act.updateOdometer(a)} />
+                    value={a.odometer_km !== null ? fmtKm(a.odometer_km, settings.locale) : '—'} onClick={() => act.updateOdometer(a)} />
                 )}
                 {mine.map((i) => itemRow(i, vehicle))}
                 {!mine.length && <Empty>Nothing here yet.</Empty>}

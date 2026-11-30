@@ -11,7 +11,7 @@ import { templateApplyItems, templateDateLabel, templateDefaultChecked } from '.
 
 export const AREA_LABEL: Record<UpkeepArea, string> = { home: 'Home', car: 'Car', health: 'Health', other: 'Other' };
 
-export const fmtKm = (km: number): string => `${new Intl.NumberFormat('pt-BR').format(km)} km`;
+export const fmtKm = (km: number, locale = 'pt-BR'): string => `${new Intl.NumberFormat(locale).format(km)} km`;
 
 export const statusTone = (s: DueStatus): 'bad' | 'warn' | 'muted' => (s === 'overdue' ? 'bad' : s === 'due_soon' ? 'warn' : 'muted');
 export const statusLabel = (s: DueStatus): string => (s === 'overdue' ? 'Overdue' : s === 'due_soon' ? 'Due soon' : 'OK');
@@ -21,13 +21,13 @@ export function StatusPill({ status }: { status: DueStatus }) {
 }
 
 /** "in 12 days · at 50.000 km", "3 days overdue", "today". */
-export function dueText(i: Pick<UpkeepItemView, 'next_due_date' | 'next_due_km' | 'archived_at'>, today: string): string {
+export function dueText(i: Pick<UpkeepItemView, 'next_due_date' | 'next_due_km' | 'archived_at'>, today: string, locale = 'pt-BR'): string {
   const parts: string[] = [];
   if (i.next_due_date) {
     const n = daysBetween(today, i.next_due_date);
     parts.push(n === 0 ? 'today' : n === 1 ? 'tomorrow' : n === -1 ? '1 day overdue' : n < 0 ? `${-n} days overdue` : `in ${n} days`);
   }
-  if (i.next_due_km !== null) parts.push(`at ${fmtKm(i.next_due_km)}`);
+  if (i.next_due_km !== null) parts.push(`at ${fmtKm(i.next_due_km, locale)}`);
   if (!parts.length) return i.archived_at ? 'Finished' : 'No date set';
   return parts.join(' · ');
 }
@@ -44,7 +44,7 @@ const SCHEDULE_OPTIONS = [
 
 /** The sheets and forms shared by the list and the item page. */
 export function useUpkeepActions(reload: () => void) {
-  const { openForm, toast, today } = useApp();
+  const { openForm, toast, today, settings } = useApp();
 
   const done = (item: UpkeepItemView, vehicle: boolean): void => openForm({
     title: `Done: ${item.title}`,
@@ -94,7 +94,7 @@ export function useUpkeepActions(reload: () => void) {
     title: `Odometer: ${a.name}`,
     fields: [
       { name: 'km', label: 'Odometer (km)', type: 'number', value: a.odometer_km, required: true, min: 0,
-        hint: a.odometer_km !== null ? `Last reading ${fmtKm(a.odometer_km)}. It can't go down.` : undefined },
+        hint: a.odometer_km !== null ? `Last reading ${fmtKm(a.odometer_km, settings.locale)}. It can't go down.` : undefined },
     ],
     onSubmit: async (v) => {
       await put(`/api/upkeep/assets/${a.id}/odometer`, { km: Number(str(v.km)) });
