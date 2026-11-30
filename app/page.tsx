@@ -15,7 +15,7 @@ import { dueText, StatusPill } from './upkeep/shared';
 const DUE_ROWS = 5;
 
 export default function HomePage() {
-  const { today } = useApp();
+  const { today, settings } = useApp();
   const m = useMoney();
   const month = today.slice(0, 7);
   const { data, error, reload } = useLoad(async () => {
@@ -98,7 +98,7 @@ export default function HomePage() {
                   <Row key={d.item_id} href={`/upkeep/item?id=${encodeURIComponent(d.item_id)}`}
                     icon={d.area === 'health' ? 'heart' : 'wrench'} color={d.area === 'health' ? 'var(--red)' : 'var(--teal)'}
                     title={d.title}
-                    sub={[d.asset_name ?? d.person_name, dueText({ next_due_date: d.due_date, next_due_km: d.due_km, archived_at: null }, today)].filter(Boolean).join(' · ')}
+                    sub={[d.asset_name ?? d.person_name, dueText({ next_due_date: d.due_date, next_due_km: d.due_km, archived_at: null }, today, settings.locale)].filter(Boolean).join(' · ')}
                     value={<StatusPill status={d.status} />} />
                 ))}
               </Group>

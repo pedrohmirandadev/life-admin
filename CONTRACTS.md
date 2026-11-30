@@ -459,6 +459,25 @@ Consumes Task 7 and `createSessionCookie` (Core v3). Produces:
 - `runScheduled` returns `{ rates, push, watchlist }`; `watchlist` = `{ refreshed }` or `{ error: 'failed' }`.
 - Push deep links: upkeep alerts open `/upkeep/item?id=<entityId>`; upkeep nudges open `/upkeep?area=car`.
 - `/vault?doc=<id>` opens that document after the vault is unlocked (Renewals deep link).
+- TMDB (`worker/integrations/tmdb.ts`): `searchTitles(token, q, fetchImpl?, language = 'pt-BR')` and
+  `getDetails(token, media, tmdbId, fetchImpl?, language = 'pt-BR')` take an optional text language, validated
+  (`^[a-z]{2,3}(-[A-Za-z]{2,4})?$`, anything else → pt-BR); the watchlist passes `settings.locale`. The streaming
+  provider region stays **BR** regardless of language. `getProviders` is unchanged.
+- Watchlist `PUT /api/watchlist/:id`: moving a title out of Watched clears `watched_on` unless the request sends one.
+- Passkey login challenges are **stateless**: `challenge_id = base64url("<challenge>.<expMs>") + "." +
+  base64url(HMAC-SHA256(SESSION_SECRET, "webauthn-login:" + payload))`, valid 5 minutes, so the public options route
+  never writes to D1. Single use is recorded only **after** the assertion signature verifies, as a `login_used` marker
+  row in `webauthn_challenges` (expiry grace +120 s; expired markers purged on each use). A reused challenge → 401
+  "Face ID sign-in failed". Register challenges are unchanged (stored rows, `DELETE … RETURNING`).
+- Upkeep Done / create rules (adds to Task 2):
+  - A back-dated Done (earlier than the asset's last odometer reading) on an item with `interval_km` and no
+    `odometer_km` → 400 "Enter the km reading from <date> for this item".
+  - Create or template apply with a past `last_done_on` (before the last odometer reading) and no km → `next_due_km =
+    asset odometer + 500` (due soon), never a km in the past.
+  - Archiving an asset (`DELETE /api/upkeep/assets/:id`) archives its active items.
+  - `PUT /api/upkeep/items/:id` accepts the item's own (now archived) `asset_id`; any other archived asset → 400.
+  - `app/upkeep/shared.tsx`: `fmtKm(km, locale = 'pt-BR')` and `dueText(item, today, locale = 'pt-BR')`; callers pass
+    `settings.locale` (Home "Due soon" included).
 - `refreshSessionCookie(request, env, url, lockAfterMinutes, now?)`: re-issues the cookie once lastActive is at least
   min(30 s, idle limit / 10) old, so a 1-minute limit never locks after ~30 s of real idleness.
 - `lib/api.ts`: `setUnauthorizedHandler(fn: (locked: boolean) => void)` — `locked` is true for a `401 { locked: true }`;
@@ -466,6 +485,9 @@ Consumes Task 7 and `createSessionCookie` (Core v3). Produces:
 
 ## Contract change log
 - v3.1 — Task 10 amendments above (`PasskeyInfo.credential_id`, item route, passkey-client prepare API, lock event).
+- v3.1 (PR review) — idle refresh min(30 s, limit/10); TMDB `language` from settings.locale (region BR); watchlist
+  leaving Watched clears `watched_on`; stateless HMAC login challenges with post-verify `login_used` markers; upkeep
+  back-dated km Done, past `last_done_on` km default, asset archive cascade, own archived asset on PUT; locale-aware km.
 - v3 — upkeep (hubs, renewals view, `upkeep` module, `upkeep_due`/`renewal_due` TimedItems, `upkeep_km_due`/
   `upkeep_odometer` nudges), watchlist (TMDB, `TMDB_API_KEY` secret), passkeys + PRF vault unlock, idle-lock sessions
   (`v2` cookie, `Settings.lockAfterMinutes` default 5, `/api/session` → `{authenticated, locked}`).
