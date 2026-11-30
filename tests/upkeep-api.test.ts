@@ -205,7 +205,7 @@ test('templates apply is idempotent', async () => {
   assert.equal(ipva.schedule, 'fixed');
   assert.match(ipva.fixed_rrule, /^FREQ=YEARLY;BYMONTH=\d+;BYMONTHDAY=\d+$/);
   const oil = items.find((i: Json) => i.template_key === 'car.oil');
-  assert.equal(oil.next_due_km, 40000);
+  assert.equal(oil.next_due_km, 30500); // back-dated without km: current reading + 500
   assert.equal(oil.last_done_on, addDays(today, -30));
 
   // health: per person, so a second person is not a duplicate
@@ -419,6 +419,42 @@ test('back-dated reading must also stay below later logged readings', async () =
   const high = await call('POST', `/api/upkeep/items/${oil.id}/done`, { done_on: addDays(today, -20), odometer_km: 51000 });
   assert.match(high.data.error, /A reading from before .* can't be higher than 50000 km/);
   assert.equal((await call('POST', `/api/upkeep/items/${oil.id}/done`, { done_on: addDays(today, -20), odometer_km: 44000 })).status, 200);
+});
+
+test('back-dated done without km: rejected on done, conservative on create', async () => {
+  const car = await vehicle(58000);
+  const oil = (await call('POST', '/api/upkeep/items', { area: 'car', asset_id: car.id, title: 'Oil', schedule: 'after_done', interval_km: 10000 })).data.item;
+  const past = addDays(today, -30);
+  const r = await call('POST', `/api/upkeep/items/${oil.id}/done`, { done_on: past });
+  assert.equal(r.status, 400);
+  assert.equal(r.data.error, `Enter the km reading from ${past} for this item`);
+  assert.equal((await call('POST', `/api/upkeep/items/${oil.id}/done`, { done_on: today })).status, 200);
+  const made = await call('POST', '/api/upkeep/items', { area: 'car', asset_id: car.id, title: 'Tyres', schedule: 'after_done', interval_km: 10000, last_done_on: past });
+  assert.equal(made.data.item.next_due_km, 58500);
+  assert.equal(made.data.item.status, 'due_soon');
+  const ap = await call('POST', '/api/upkeep/templates/apply', { asset_id: car.id, items: [{ key: 'car.alignment', last_done_on: past }] });
+  assert.equal(ap.data.created, 1);
+  const al = (await call('GET', '/api/upkeep/items?area=car')).data.items.find((i: Json) => i.template_key === 'car.alignment');
+  assert.equal(al.next_due_km, 58500);
+});
+
+test('archiving an asset archives its items; items can move to another asset', async () => {
+  const a = await vehicle(1000);
+  const b = await vehicle(2000);
+  const item = (await call('POST', '/api/upkeep/items', { area: 'car', asset_id: a.id, title: 'Oil', schedule: 'after_done', interval_months: 6 })).data.item;
+  assert.equal((await call('DELETE', `/api/upkeep/assets/${a.id}`)).status, 200);
+  assert.equal((await call('GET', '/api/upkeep/items?area=car')).data.items.length, 0);
+  const moved = await call('PUT', `/api/upkeep/items/${item.id}`, { asset_id: b.id, archived: false });
+  assert.equal(moved.status, 200, JSON.stringify(moved.data));
+  assert.equal(moved.data.item.asset_name, 'Civic');
+  assert.equal((await call('GET', '/api/upkeep/items?area=car')).data.items.length, 1);
+  const row = await env.DB.prepare('SELECT archived_at FROM upkeep_items WHERE id = ?').bind(item.id).first<{ archived_at: string | null }>();
+  assert.equal(row!.archived_at, null);
+  // editing an archived item whose asset is archived still works without moving it
+  const c = await vehicle(5);
+  const it2 = (await call('POST', '/api/upkeep/items', { area: 'car', asset_id: c.id, title: 'X', schedule: 'after_done', interval_months: 6 })).data.item;
+  await call('DELETE', `/api/upkeep/assets/${c.id}`);
+  assert.equal((await call('PUT', `/api/upkeep/items/${it2.id}`, { title: 'Y' })).status, 200);
 });
 
 test('km nudge ids are stable', async () => {

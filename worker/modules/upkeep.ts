@@ -133,10 +133,10 @@ function parseItem(b: Body, base?: UpkeepItem): ItemFields {
 }
 
 /** Checks links and rules; returns the linked asset's kind. */
-async function checkItem(env: Env, f: ItemFields): Promise<void> {
+async function checkItem(env: Env, f: ItemFields, keepAssetId: string | null = null): Promise<void> {
   let assetKind: 'home' | 'vehicle' | null = null;
   if (f.asset_id) {
-    const a = await first<UpkeepAsset>(env, 'SELECT * FROM upkeep_assets WHERE id = ? AND archived_at IS NULL', f.asset_id);
+    const a = await first<UpkeepAsset>(env, `SELECT * FROM upkeep_assets WHERE id = ?${f.asset_id === keepAssetId ? '' : ' AND archived_at IS NULL'}`, f.asset_id);
     if (!a) throw badRequest('Vehicle or home not found');
     assetKind = a.kind;
   }
@@ -172,6 +172,10 @@ async function insertItem(env: Env, settings: Settings, f: ItemFields, lastDoneO
       const next = advanceAfterDone(f, lastDoneOn, odo);
       f.next_due_date = next.next_due_date;
       f.next_due_km = next.next_due_km;
+      // No reading for a back-dated entry: the current odometer would put the next service a whole interval late.
+      // Be conservative instead: "due soon" at the current reading, which prompts a Done with the real km.
+      if (f.interval_km && odometerKm === null && asset?.kind === 'vehicle' && asset.odometer_km !== null
+        && asset.odometer_on && lastDoneOn < asset.odometer_on) f.next_due_km = asset.odometer_km + KM_SOON;
     } else {
       if (f.next_due_date === null && f.interval_months) f.next_due_date = addMonthsClamp(today, f.interval_months);
       if (f.next_due_km === null && f.interval_km && odo !== null) f.next_due_km = odo + f.interval_km;
@@ -234,6 +238,7 @@ export function register(router: Router, providers: TimedItemProvider[]): void {
 
   router.delete('/api/upkeep/assets/:id', async ({ env, params }) => {
     const now = nowIso();
+    await run(env, 'UPDATE upkeep_items SET archived_at = ?, updated_at = ? WHERE asset_id = ? AND archived_at IS NULL AND EXISTS (SELECT 1 FROM upkeep_assets WHERE id = ? AND archived_at IS NULL)', now, now, params.id, params.id);
     if (!changes(await run(env, 'UPDATE upkeep_assets SET archived_at = ?, updated_at = ? WHERE id = ? AND archived_at IS NULL', now, now, params.id))) {
       throw notFound('Vehicle or home not found');
     }
@@ -285,7 +290,7 @@ export function register(router: Router, providers: TimedItemProvider[]): void {
       const d = parseDate(f.next_due_date);
       f.fixed_rrule = yearlyOn(d.m, d.d);
     }
-    await checkItem(env, f);
+    await checkItem(env, f, base.asset_id);
     let archived = base.archived_at;
     if ('archived' in b) archived = flag(b, 'archived', 0) ? (base.archived_at ?? nowIso()) : null;
     await run(env,
@@ -333,6 +338,9 @@ export function register(router: Router, providers: TimedItemProvider[]): void {
     let nextDate = item.next_due_date, nextKm = item.next_due_km, archivedAt: string | null = null;
     if (!earlier || item.schedule === 'once') {
       if (item.schedule === 'after_done') {
+        if (item.interval_km && km === null && asset?.kind === 'vehicle' && asset.odometer_on && doneOn < asset.odometer_on) {
+          throw badRequest(`Enter the km reading from ${doneOn} for this item`);
+        }
         const adv = advanceAfterDone(item, doneOn, km ?? asset?.odometer_km ?? null);
         // a missing limit on either side keeps what is there instead of erasing it
         nextDate = item.interval_months ? adv.next_due_date : nextDate;
