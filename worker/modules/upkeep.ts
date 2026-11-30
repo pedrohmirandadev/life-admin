@@ -239,6 +239,9 @@ export function register(router: Router, providers: TimedItemProvider[]): void {
     return json({ item: await loadView(env, settings, id) }, 201);
   });
 
+  router.get('/api/upkeep/items/:id', async ({ env, params, settings }) =>
+    json({ item: await loadView(env, settings, params.id!) }));
+
   router.put('/api/upkeep/items/:id', async ({ request, env, params, settings }) => {
     const base = await loadRow(env, params.id!);
     const b = await readJson(request);

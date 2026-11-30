@@ -82,6 +82,8 @@ test('crud and area filter', async () => {
   assert.equal(put.data.item.title, 'Oil + filter');
   assert.equal(put.data.item.lead_days, 30);
   assert.equal((await call('PUT', `/api/upkeep/items/${oil.data.item.id}`, { lead_days: 500 })).status, 400);
+  assert.equal((await call('GET', `/api/upkeep/items/${oil.data.item.id}`)).data.item.title, 'Oil + filter');
+  assert.equal((await call('GET', '/api/upkeep/items/nope')).status, 404);
   assert.equal((await call('PUT', '/api/upkeep/items/nope', { title: 'x' })).status, 404);
 
   assert.equal((await call('DELETE', `/api/upkeep/items/${oil.data.item.id}`)).status, 200);
