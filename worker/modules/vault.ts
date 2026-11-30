@@ -8,7 +8,7 @@ import { isValidDate, addDays } from '../core/dates.ts';
 import { makeItem, nineAm, type TimedItemProvider } from '../core/timed-items.ts';
 import type { Router } from '../core/router.ts';
 import type { Env } from '../env.ts';
-import type { DocTypeInfo, DocTypeKey, TimedItem, VaultDoc } from '../../shared/types.ts';
+import type { DocTypeInfo, DocTypeKey, PrfEntry, TimedItem, VaultDoc } from '../../shared/types.ts';
 
 export const DOC_TYPES: Record<DocTypeKey, DocTypeInfo> = {
   passport: { label: 'Passport', leadDays: 180 },
@@ -25,6 +25,7 @@ export const DOC_TYPES: Record<DocTypeKey, DocTypeInfo> = {
 const TYPE_KEYS = Object.keys(DOC_TYPES) as DocTypeKey[];
 
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
+const CRED_ID = /^[A-Za-z0-9_-]{1,1400}$/;
 const B64 = /^[A-Za-z0-9+/]+={0,2}$/;
 
 function b64(b: Body, key: string, opts: { required: false; max?: number }): string | null;
@@ -73,7 +74,8 @@ async function parsePlain(env: Env, b: Body, base?: VaultDoc): Promise<PlainFiel
 
 export function register(router: Router): void {
   router.get('/api/vault/setup', async ({ env }) => {
-    const rows = await all<{ key: string; value: string }>(env, 'SELECT key, value FROM vault_meta');
+    // Only the setup keys: `prf:*` rows (Face ID wraps) are served by /api/vault/prf, never mixed in here.
+    const rows = await all<{ key: string; value: string }>(env, `SELECT key, value FROM vault_meta WHERE key IN ('salt', 'iterations', 'check_iv', 'check_ct')`);
     const meta = Object.fromEntries(rows.map((r) => [r.key, r.value]));
     return json({ configured: !!meta.salt, ...meta, types: DOC_TYPES });
   });
@@ -92,6 +94,40 @@ export function register(router: Router): void {
     for (const [k, v] of Object.entries(values)) {
       await run(env, 'INSERT INTO vault_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', k, v);
     }
+    // A new salt makes every Face ID wrap stale (their AAD binds the salt); drop them.
+    await run(env, "DELETE FROM vault_meta WHERE key LIKE 'prf:%'");
+    return json({ ok: true });
+  });
+
+  // ---- Face ID (passkey PRF) wraps of the master key. Opaque to the server: it cannot unwrap them.
+  router.get('/api/vault/prf', async ({ env }) => {
+    const rows = await all<{ key: string; value: string }>(env, "SELECT key, value FROM vault_meta WHERE key LIKE 'prf:%'");
+    const live = new Set((await all<{ credential_id: string }>(env, 'SELECT credential_id FROM passkeys')).map((r) => r.credential_id));
+    const entries: PrfEntry[] = [];
+    for (const r of rows) {
+      const credential_id = r.key.slice(4);
+      try {
+        const v = JSON.parse(r.value) as Record<string, unknown>;
+        if (live.has(credential_id) && ['prf_salt', 'iv', 'wrapped'].every((k) => typeof v[k] === 'string')) {
+          entries.push({ credential_id, prf_salt: v.prf_salt as string, iv: v.iv as string, wrapped: v.wrapped as string });
+        }
+      } catch { /* corrupt row: ignored, the passphrase still works */ }
+    }
+    return json({ entries });
+  });
+
+  router.put('/api/vault/prf/:credentialId', async ({ request, env, params }) => {
+    const credentialId = params.credentialId!;
+    if (!CRED_ID.test(credentialId)) throw badRequest('Bad credential id');
+    if (!(await first(env, 'SELECT id FROM passkeys WHERE credential_id = ?', credentialId))) throw notFound('Passkey not found');
+    const b = await readJson(request, 10_000);
+    const value = JSON.stringify({ prf_salt: b64(b, 'prf_salt', { max: 100 }), iv: b64(b, 'iv', { max: 100 }), wrapped: b64(b, 'wrapped', { max: 400 }) });
+    await run(env, 'INSERT INTO vault_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', `prf:${credentialId}`, value);
+    return json({ ok: true });
+  });
+
+  router.delete('/api/vault/prf/:credentialId', async ({ env, params }) => {
+    await run(env, 'DELETE FROM vault_meta WHERE key = ?', `prf:${params.credentialId}`);
     return json({ ok: true });
   });
 
