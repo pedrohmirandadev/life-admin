@@ -1,6 +1,6 @@
 # v3 design — Upkeep hubs (home · car · health · renewals), Watchlist, Face ID
 
-Status: ready for approval · 2026-11-30
+Status: approved · 2026-11-30
 
 ## Intent and the why
 The app already covers money, documents, reminders and gifts. Most of the remaining things people forget fall
@@ -81,7 +81,7 @@ is a static export with client components; imports in worker, lib and tests end 
 ## Design
 
 ### Upkeep engine — `worker/modules/upkeep.ts` (new module `upkeep`)
-Tables (migration `0006_upkeep.sql`):
+Tables (migration `0007_upkeep.sql`):
 - `upkeep_assets(id, kind 'home'|'vehicle', name, plate, model, year, odometer_km, odometer_on, archived_at, created_at, updated_at)`
 - `upkeep_items(id, area 'home'|'car'|'health'|'other', asset_id → upkeep_assets NULL, person_id → people NULL ON DELETE CASCADE
   (NULL = me; deleting a person deletes their health items),
@@ -128,7 +128,7 @@ and a "Start from templates" checklist on first use.
 - Table `watchlist(id, tmdb_id, media 'movie'|'tv', title, original_title, year, poster_path, genres_json,
   providers_json, providers_checked_on, status 'want'|'watching'|'watched'|'dropped', rating 1–5 NULL,
   watched_on NULL, progress NULL, notes, added_at, updated_at)`, with a UNIQUE constraint on (tmdb_id, media)
-  (migration `0007_watchlist.sql`).
+  (migration `0008_watchlist.sql`).
 - `TMDB_API_KEY` is a Worker secret (TMDB v4 read access token, sent as `Bearer`). The Worker proxies
   `GET /api/watchlist/search?q=` (TMDB `search/multi`, language `pt-BR`, results limited to film/series). On add,
   it fetches details plus `watch/providers` for region **BR** and stores them. If the key is missing, search
@@ -147,7 +147,7 @@ and a "Start from templates" checklist on first use.
   tested CBOR decoder, COSE→JWK conversion, and a DER→raw signature conversion for ECDSA in WebCrypto. The rpId is
   the request host. Challenges are single-use and expire after 5 minutes. The sign counter is checked only when
   it is non-zero (iCloud passkeys report 0).
-  Tables (migration `0008_passkeys.sql`):
+  Tables (migration `0009_passkeys.sql`):
   `passkeys(id, credential_id UNIQUE, public_key_jwk, alg, sign_count, label, prf_enabled, created_at, last_used_at)`
   and `webauthn_challenges(id, challenge, purpose, expires_at)`.
 - Routes: `POST /api/passkeys/register/options` and `…/register/verify` (session required);
@@ -196,9 +196,9 @@ and a "Start from templates" checklist on first use.
 ### Ownership and parallel build
 | Builder | Owns |
 |---|---|
-| upkeep-builder (new agent, copied from reminders-builder) | `worker/modules/upkeep.ts`, `worker/modules/upkeep-*.ts`, `app/upkeep/**`, `app/renewals/**`, `migrations/0006_upkeep.sql`, `tests/upkeep*.test.ts` |
-| watchlist-builder (new agent) | `worker/modules/watchlist.ts`, `worker/integrations/tmdb.ts`, `app/watchlist/**`, `migrations/0007_watchlist.sql`, `tests/watchlist*.test.ts` |
-| passkey work (vault-builder with a Face ID brief) | `worker/integrations/passkeys.ts`, `worker/integrations/cbor.ts`, `lib/passkey-client.ts`, `lib/vault-crypto.ts` (PRF wrap/unwrap), `app/vault/**`, `app/security/**`, `migrations/0008_passkeys.sql`, `tests/passkeys*.test.ts`, `tests/vault-crypto*.test.ts` |
+| upkeep-builder (new agent, copied from reminders-builder) | `worker/modules/upkeep.ts`, `worker/modules/upkeep-*.ts`, `app/upkeep/**`, `app/renewals/**`, `migrations/0007_upkeep.sql`, `tests/upkeep*.test.ts` |
+| watchlist-builder (new agent) | `worker/modules/watchlist.ts`, `worker/integrations/tmdb.ts`, `app/watchlist/**`, `migrations/0008_watchlist.sql`, `tests/watchlist*.test.ts` |
+| passkey work (vault-builder with a Face ID brief) | `worker/integrations/passkeys.ts`, `worker/integrations/cbor.ts`, `lib/passkey-client.ts`, `lib/vault-crypto.ts` (PRF wrap/unwrap), `app/vault/**`, `app/security/**`, `migrations/0009_passkeys.sql`, `tests/passkeys*.test.ts`, `tests/vault-crypto*.test.ts` |
 | architect | the contract (CONTRACTS.md "v3"), shared types, core (incl. idle-lock sessions in `auth.ts` + `lockAfterMinutes` setting), index wiring, nav, Home card, lock/login screen in the app shell, `_headers` |
 
 Merge order: upkeep → watchlist → passkeys, then integrate and run QA end to end.
