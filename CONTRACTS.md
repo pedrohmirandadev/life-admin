@@ -1,4 +1,4 @@
-# Contracts — Status: frozen v2 (v1 below, v2 additions at the end)
+# Contracts — Status: frozen v3 (v1 below, v2 and v3 additions at the end)
 
 Stack-agnostic. The architect translates these into real types for the chosen stack.
 Types: `ID` = string (UUID/ULID) · `Date` = local calendar date `YYYY-MM-DD` ·
@@ -279,3 +279,215 @@ Endpoints:
 - v2 — accounts, import, budgets, recurring income, forecast, nudges, house plan, rates, push, Shortcuts keys,
   hourly Cron job; GoalPlan gains `monthly_return_used`, `rate_source`.
 - v2.1 — QA amendments above.
+
+---
+
+# v3 — Status: frozen v3 (2026-11-30)
+
+New features: upkeep hubs (home · car · health) with a Renewals view, a TMDB-backed Watchlist, Face ID (passkey
+login, idle app lock, PRF vault unlock). Spec: `docs/superpowers/specs/2026-11-30-upkeep-watchlist-faceid-design.md`.
+Plan (tasks referenced below): `docs/superpowers/plans/2026-11-30-upkeep-watchlist-faceid.md`.
+Source of truth for API shapes: `shared/types.ts` (v3 section). Builders never edit it; ask the architect.
+Migrations: upkeep `0007_upkeep.sql`, watchlist `0008_watchlist.sql`, passkeys `0009_passkeys.sql`
+(`0003`/`0006` stay reserved names; never edit 0001/0002).
+
+Global rules for v3: zero runtime deps in `worker/`, WebCrypto only; `.ts` imports in worker/lib/tests; only erasable
+TS; money = `cost_minor` + `currency` from `settings.currency`; dates from `todayIn(settings.timezone)`; tests never
+touch the network (inject `fetch`); health TimedItem titles are generic unless `show_details = 1` and the real title is
+never the fallback; the TMDB token never reaches the browser and is never logged; the PRF output and raw master-key
+bits never leave the browser and the vault passphrase always works. TMDB attribution, verbatim: "This product uses
+the TMDB API but is not endorsed or certified by TMDB." and "Streaming data by JustWatch".
+
+## Core v3 (architect, Task 0) — implemented
+`shared/types.ts`:
+```ts
+export type ModuleName = 'finance' | 'vault' | 'reminders' | 'gifts' | 'upkeep';
+// TimedKind += 'upkeep_due' | 'renewal_due'
+// Settings += lockAfterMinutes: number            (integer 1–60, DEFAULT_SETTINGS = 5)
+export type UpkeepArea = 'home' | 'car' | 'health' | 'other';
+export type UpkeepSchedule = 'after_done' | 'fixed' | 'once';
+export type HealthKind = 'appointment' | 'checkup' | 'vaccine' | 'prescription' | 'exam' | 'other';
+export type DueStatus = 'overdue' | 'due_soon' | 'ok';
+export interface UpkeepAsset { id: string; kind: 'home' | 'vehicle'; name: string; plate: string | null; model: string | null; year: number | null; odometer_km: number | null; odometer_on: ISODate | null; archived_at: string | null; created_at: string; updated_at: string }
+export interface UpkeepItem { id: string; area: UpkeepArea; asset_id: string | null; person_id: string | null; title: string; template_key: string | null; health_kind: HealthKind | null; is_renewal: 0 | 1; schedule: UpkeepSchedule; interval_months: number | null; interval_km: number | null; fixed_rrule: string | null; next_due_date: ISODate | null; next_due_km: number | null; lead_days: number; show_details: 0 | 1; notes: string | null; archived_at: string | null; created_at: string; updated_at: string }
+export interface UpkeepItemView extends UpkeepItem { status: DueStatus; last_done_on: ISODate | null; asset_name: string | null; person_name: string | null }
+export interface UpkeepLogEntry { id: string; item_id: string; done_on: ISODate; odometer_km: number | null; cost_minor: Minor | null; currency: string | null; notes: string | null; created_at: string }
+export interface UpkeepTemplate { key: string; area: UpkeepArea; title: string; health_kind: HealthKind | null; is_renewal: 0 | 1; schedule: UpkeepSchedule; interval_months: number | null; interval_km: number | null; fixed_month: number | null; lead_days: number }
+export interface DueItem { item_id: string; area: UpkeepArea; title: string; due_date: ISODate | null; due_km: number | null; status: DueStatus; asset_name: string | null; person_name: string | null }
+export interface RenewalRow { date: ISODate; title: string; module: ModuleName; kind: TimedKind; sourceRef: { module: ModuleName; entityId: string }; overdue: boolean }
+export type WatchStatus = 'want' | 'watching' | 'watched' | 'dropped';
+export interface WatchProvider { id: number; name: string; logo_path: string | null; type: 'flatrate' | 'free' | 'ads' | 'rent' | 'buy' }
+export interface WatchItem { id: string; tmdb_id: number | null; media: 'movie' | 'tv'; title: string; original_title: string | null; year: number | null; poster_path: string | null; genres: string[]; providers: WatchProvider[]; providers_checked_on: ISODate | null; status: WatchStatus; rating: number | null; watched_on: ISODate | null; progress: string | null; notes: string | null; added_at: string; updated_at: string }
+export interface TmdbSearchResult { tmdb_id: number; media: 'movie' | 'tv'; title: string; original_title: string | null; year: number | null; poster_path: string | null; overview: string | null }
+export interface PasskeyInfo { id: string; credential_id: string /* v3.1 */; label: string; prf_enabled: boolean; created_at: string; last_used_at: string | null }
+export interface PrfEntry { credential_id: string; prf_salt: string; iv: string; wrapped: string }
+// NudgeKind += 'upkeep_km_due' | 'upkeep_odometer'
+```
+`worker/core/auth.ts` (idle-lock sessions):
+- Cookie `la_s=v2.<absExp>.<lastActive>.<sig>`, HMAC-SHA256 over `v2.<absExp>.<lastActive>`; HttpOnly, SameSite=Strict,
+  Secure on https, Max-Age = seconds to absExp. Absolute limit 30 days.
+- `createSessionCookie(env, url, now = Date.now()): Promise<string>` — new session, `lastActive = now`.
+- `sessionState(request, env, lockAfterMinutes: number, now = Date.now()): Promise<'ok' | 'locked' | 'none'>` —
+  `none` = no cookie, bad signature or past absExp; `locked` = valid but `now − lastActive > limit`, or
+  `lastActive > now + 60 000`, or a (validly signed) `v1` cookie. A limit outside integer 1–60 falls back to 5.
+- `refreshSessionCookie(request, env, url, now = Date.now()): Promise<string | null>` — same absExp, `lastActive = now`;
+  null when the cookie isn't a valid v2 session or was refreshed < 30 s ago. It never unlocks: callers check
+  `sessionState` first.
+- `isAuthenticated(request, env, lockAfterMinutes = 5, now = Date.now())` — true only for `'ok'`.
+- Also exported: `DEFAULT_LOCK_MINUTES = 5`, `lockLimitMinutes(v: unknown): number`, `type SessionState`.
+`worker/index.ts`:
+- `GET /api/session` → `{ authenticated: boolean, locked: boolean }` (refreshes the cookie when `ok`).
+- Every cookie-authenticated `/api/*` call: `'locked'` → `401 { error: 'Locked', locked: true }`; `'none'` →
+  `401 { error: 'Please log in' }`; a successful dispatch appends the refreshed `set-cookie`.
+- Not affected by the lock: `/api/siri/*` (bearer key), `/calendar/<token>.ics`, push and the Cron job.
+  Passkey login routes (Task 8) are public and run before the session check (Task 10 wiring).
+- `PUT /api/settings` accepts `lockAfterMinutes` (integer 1–60, else 400).
+- `env.ts`: `TMDB_API_KEY?: string` (secret; `npx wrangler secret put TMDB_API_KEY`).
+- `public/_headers`: `img-src 'self' data: blob: https://image.tmdb.org`.
+- UI: `MODULE_ICON.upkeep` = wrench / teal; nudge icons for `upkeep_km_due`, `upkeep_odometer`.
+- Hook points `providers`, `nudgeProviders`, `runScheduled` are unchanged until Task 10 wires the modules.
+
+## Upkeep schedule logic (upkeep-builder, Task 1) — `worker/modules/upkeep-schedule.ts`, `worker/modules/upkeep-templates.ts`
+- `advanceAfterDone(item: Pick<UpkeepItem, 'interval_months' | 'interval_km'>, doneOn: ISODate, odometerKm: number | null): { next_due_date: ISODate | null; next_due_km: number | null }` — date = `addMonthsClamp(doneOn, interval_months)`; km = `odometerKm + interval_km` (null if either is null).
+- `advanceFixed(rrule: string, currentDue: ISODate): ISODate` — the first occurrence strictly after `currentDue` (use `expand` from `worker/core/recurrence.ts`, window up to 11 years).
+- `dueStatus(item: Pick<UpkeepItem, 'next_due_date' | 'next_due_km' | 'lead_days'>, today: ISODate, odometerKm: number | null): DueStatus` — overdue if `date < today` or `odometer ≥ next_due_km`; due_soon if `date ≤ today + lead_days` or `odometer ≥ next_due_km − 500`; else ok.
+- `GENERIC_HEALTH_TITLES: Record<HealthKind | 'none', string>` = appointment/checkup → "Health appointment", vaccine → "Vaccine due", prescription → "Prescription renewal", exam → "Health exam", other/none → "Health reminder".
+- `timedTitle(item: Pick<UpkeepItem, 'area' | 'title' | 'health_kind' | 'show_details'>, personName: string | null): string` — health and not show_details → generic; otherwise `title` plus `" — <person>"` when a person is set and show_details is on.
+- `validateItem(fields): string | null` — error message or null. Rules: after_done needs interval_months or interval_km; interval_km only when the asset is a vehicle; fixed needs fixed_rrule + next_due_date; once needs next_due_date; health needs area 'health' with person_id nullable; lead_days 0–90.
+- `TEMPLATES: UpkeepTemplate[]` — exactly the spec appendix list, keys like `home.ac_filter`, `car.oil`, `car.ipva`, `health.dentist`, `health.prescription`.
+
+## Upkeep API, providers, renewals (upkeep-builder, Task 2) — `migrations/0007_upkeep.sql`, `worker/modules/upkeep.ts`
+Consumes Task 1; `collectItems`, `expandItems`, `makeItem`, `nineAm` from `worker/core/timed-items.ts`. Produces:
+- Tables as in the spec (`upkeep_assets`, `upkeep_items` with `person_id REFERENCES people(id) ON DELETE CASCADE`, `asset_id REFERENCES upkeep_assets(id) ON DELETE CASCADE`, `upkeep_log` with `item_id ... ON DELETE CASCADE`), plus indexes on `upkeep_items(area)` and `upkeep_log(item_id, done_on)`.
+- `export function register(router: Router, providers: TimedItemProvider[]): void` with these routes:
+  `GET/POST /api/upkeep/assets`, `PUT/DELETE /api/upkeep/assets/:id` (DELETE sets `archived_at`), `PUT /api/upkeep/assets/:id/odometer {km, on?}`;
+  `GET /api/upkeep/items?area=` → `{ items: UpkeepItemView[] }`, `POST /api/upkeep/items` (optional `last_done_on` logs it and advances), `PUT/DELETE /api/upkeep/items/:id`;
+  `POST /api/upkeep/items/:id/done {done_on, odometer_km?, cost_minor?, notes?, repeat_on?}` → `{ item: UpkeepItemView, log: UpkeepLogEntry }`;
+  `GET /api/upkeep/items/:id/log` → `{ log: UpkeepLogEntry[] }`;
+  `GET /api/upkeep/templates` → `{ templates }`; `POST /api/upkeep/templates/apply { asset_id?, person_id?, items: { key, last_done_on?, due_date? }[] }` → `{ created: number, skipped: number }` (skip when an active item with the same `template_key` + asset/person exists);
+  `GET /api/upkeep/due?days=30` → `{ items: DueItem[] }` (overdue first, then by date; km-only items included by status);
+  `GET /api/upkeep/renewals` → `{ renewals: RenewalRow[] }`: `collectItems(providers)` filtered to kinds `renewal_due | doc_expiry | doc_renewal_start`. For a non-recurring item the date is `item.date`; for a recurring one, the first expanded occurrence ≥ today. Keep date ≤ today + 400; `overdue = date < today`; sort ascending.
+- `export const provider: TimedItemProvider` — one all-day item per active item with `next_due_date`; kind `renewal_due` if `is_renewal` else `upkeep_due`; alerts `[nineAm(lead_days), nineAm(0)]` (deduplicated); title `timedTitle()`; notes `null` for health unless show_details.
+- `export const nudgeProvider: NudgeProvider` — `upkeep:km:<itemId>:<next_due_km>` (`upkeep_km_due`, warn/bad, push true) for km due_soon/overdue; `upkeep:odometer:<assetId>:<YYYY-MM>` (`upkeep_odometer`, info, push false) when a vehicle has active km items and `odometer_on` is null or > 60 days old.
+- Done rules: `done_on` > today → 400 "Done date can't be in the future". `after_done` advances from `max(done_on, latest log done_on)`. `fixed` → `advanceFixed`. `once` → set `archived_at` unless `repeat_on` is given (then `next_due_date = repeat_on`). When `odometer_km` > the asset's odometer, update the asset. `cost_minor` must be an integer ≥ 0; `currency = settings.currency`.
+- Odometer lower than the last reading → 400 "Odometer can't go down (last reading N km)"; the asset is unchanged.
+- Finance `subscription_renewal` is **excluded** from Renewals.
+
+## Upkeep UI (upkeep-builder, Task 3) — `app/upkeep/page.tsx` (`?area=home|car|health`, inside `<Suspense>`), `app/upkeep/item/page.tsx` (`?id=`), `app/renewals/page.tsx`
+- Uses `components/ui.tsx` (Group, Row, PageHeader, Segmented, …) and `lib/api.ts`; amounts typed as text → `lib/money.ts` → minor units.
+- Home & Car segments; groups by asset; status pill (red overdue / orange due soon / grey ok); "in 12 days" / "at 50.000 km";
+  **Done** sheet (date default today, cost, km for vehicles, notes; "Repeat on" for `once`); add vehicle/home;
+  "Update odometer"; "Start from templates" when an area is empty.
+- Health: groups by person ("Me" first, then `/api/people`); add form with person picker, `health_kind`,
+  "Show details in calendar" (default off).
+- Item page: edit, log list (date · km · cost · notes), delete.
+- Renewals: sorted by date, overdue on top in red; deep links by `sourceRef` (`vault` → `/vault?doc=<id>`, `upkeep` → `/upkeep/item?id=<id>`).
+
+## TMDB client (watchlist-builder, Task 4) — `worker/integrations/tmdb.ts`
+- `class TmdbError extends Error { status: number }`
+- `searchTitles(token: string, q: string, fetchImpl: typeof fetch = fetch): Promise<TmdbSearchResult[]>` — `GET https://api.themoviedb.org/3/search/multi?query=<q>&language=pt-BR&include_adult=false&page=1`, header `Authorization: Bearer <token>`, `AbortSignal.timeout(8000)`; keep `media_type` movie|tv; max 20; title = `title ?? name`; year from `release_date ?? first_air_date`.
+- `getDetails(token, media: 'movie' | 'tv', tmdbId: number, fetchImpl = fetch): Promise<Pick<WatchItem, 'title' | 'original_title' | 'year' | 'poster_path' | 'genres' | 'providers'>>` — `/3/<media>/<id>?language=pt-BR&append_to_response=watch/providers`; providers from `["watch/providers"].results.BR` across `flatrate | free | ads | rent | buy`, deduplicated by id, keeping the first type in that order.
+- `getProviders(token, media, tmdbId, fetchImpl = fetch): Promise<WatchProvider[]>` — `/3/<media>/<id>/watch/providers`, same BR rule.
+- Errors: 401 → `TmdbError(503, 'TMDB rejected the API key')`; other non-2xx/timeouts → `TmdbError(502, 'TMDB is not responding right now')`. Never include the token in messages.
+
+## Watchlist API + refresh (watchlist-builder, Task 5) — `migrations/0008_watchlist.sql`, `worker/modules/watchlist.ts`
+Consumes Task 4. Produces:
+- Table `watchlist` per the spec (`genres_json`, `providers_json` TEXT; `UNIQUE(tmdb_id, media)`; `rating` CHECK 1–5).
+- `export function register(router: Router, deps: { fetch?: typeof fetch } = {}): void`:
+  `GET /api/watchlist?status=` → `{ items: WatchItem[] }` (watched sorted by `watched_on` desc, others by `added_at` desc);
+  `GET /api/watchlist/search?q=` (q 2–100 chars) → `{ results }`. Without `TMDB_API_KEY` → 503 "Add the TMDB_API_KEY secret to search TMDB. You can still add titles by name.";
+  `POST /api/watchlist` `{ tmdb_id, media }` (fetches details) or `{ title, media, year? }` (manual) → 201 `{ item }`; duplicate tmdb → 409 "Already on your list";
+  `PUT /api/watchlist/:id { status?, rating?, watched_on?, progress?, notes? }` — status → `watched` without `watched_on` sets today; rating null or 1–5;
+  `DELETE /api/watchlist/:id`; `POST /api/watchlist/:id/refresh` (providers now).
+- `export async function refreshStaleProviders(env: Env, now: Date, fetchImpl: typeof fetch = fetch, limit = 5): Promise<{ refreshed: number }>` — status want/watching, tmdb_id set, `providers_checked_on` null or ≤ today − 7, oldest first. It returns `{ refreshed: 0 }` without a key and never throws (it catches per item).
+- TMDB down / slow / key revoked → search 502/503 with a plain message; add-by-name still works; the cron refresh never throws out of `runScheduled`.
+
+## Watchlist UI (watchlist-builder, Task 6) — `app/watchlist/page.tsx`
+- Segments **Want · Watching · Watched**. Phone: list row with poster `https://image.tmdb.org/t/p/w185<poster_path>` (grey box when null), title, year, first 3 provider names. ≥ 900px: poster grid (`w342`).
+- "+" opens a search sheet (debounced 400 ms); tap a result to add; on 503 show the message and an "Add by name" form.
+- Detail sheet: status, star rating, watched date, progress (series only, placeholder "S2E5"), notes, providers grouped "Stream / Rent / Buy", refresh, delete.
+- Footer, verbatim: "This product uses the TMDB API but is not endorsed or certified by TMDB." and "Streaming data by JustWatch".
+
+## CBOR + WebAuthn verification (vault-builder, passkeys brief, Task 7) — `worker/integrations/cbor.ts`, `worker/integrations/webauthn.ts`
+- `decodeCbor(bytes: Uint8Array): unknown` and `decodeCborPrefix(bytes: Uint8Array): { value: unknown; length: number }` — major types 0–5 and 7 (false/true/null/undefined), definite lengths only, maps → `Map<number | string, unknown>`, byte strings → `Uint8Array`. Throws on indefinite lengths, floats, tags, nesting depth > 16, or trailing bytes (`decodeCbor` only).
+- `parseAuthData(bytes: Uint8Array): { rpIdHash: Uint8Array; up: boolean; uv: boolean; signCount: number; credentialId?: Uint8Array; publicKey?: Map<number, unknown> }`
+- `coseToJwk(cose: Map<number, unknown>): { jwk: JsonWebKey; alg: -7 | -257 }` — EC2 P-256 (kty 2, crv 1) and RSA (kty 3); anything else throws "Unsupported key type".
+- `derToRawEcdsa(der: Uint8Array): Uint8Array` → 64 bytes (r‖s left-padded/trimmed to 32).
+- `verifyRegistration(input: { attestationObject: string; clientDataJSON: string; expectedChallenge: string; expectedOrigins: string[]; rpId: string }): Promise<{ credentialId: string; jwk: JsonWebKey; alg: -7 | -257; signCount: number }>` (base64url inputs/outputs).
+- `verifyAssertion(input: { authenticatorData: string; clientDataJSON: string; signature: string; expectedChallenge: string; expectedOrigins: string[]; rpId: string; jwk: JsonWebKey; alg: -7 | -257; storedSignCount: number }): Promise<{ signCount: number }>`.
+- Checks, each with its own error message: `type` (`webauthn.create` / `webauthn.get`), challenge equality, origin ∈ expectedOrigins, rpIdHash = SHA-256(rpId), UP and UV set, signature over `authData ‖ SHA-256(clientDataJSON)`, sign count (when both stored and new are non-zero, new must be > stored).
+
+## Passkey routes + Face ID login (vault-builder, passkeys brief, Task 8) — `migrations/0009_passkeys.sql`, `worker/integrations/passkeys.ts`
+Consumes Task 7 and `createSessionCookie` (Core v3). Produces:
+- Tables `passkeys(id, credential_id UNIQUE, public_key_jwk, alg, sign_count, label, prf_enabled, created_at, last_used_at)` and `webauthn_challenges(id, challenge, purpose 'register'|'login', expires_at)`.
+- `export function register(router: Router): void` (session required): `POST /api/passkeys/register/options` → `{ challenge_id, options }` (rp `{ id: url.hostname, name: 'Life Admin' }`, user id = constant base64url of SHA-256("life-admin-single-user"), user name "Life Admin", ES256 + RS256, `residentKey: 'required'`, `userVerification: 'required'`, `attestation: 'none'`, `excludeCredentials` = existing, `extensions: { prf: {} }`); `POST /api/passkeys/register/verify { challenge_id, credential, label, prf_enabled }` → 201 `{ passkey: PasskeyInfo }`; `GET /api/passkeys` → `{ passkeys: PasskeyInfo[] }`; `PUT /api/passkeys/:id { label }`; `DELETE /api/passkeys/:id` (also deletes `vault_meta` key `prf:<credential_id>`).
+- `export async function handlePublic(request: Request, env: Env, url: URL): Promise<Response | null>` for `POST /api/login/passkey/options` → `{ challenge_id, options: { challenge, rpId, userVerification: 'required', timeout: 60000 } }` and `POST /api/login/passkey/verify { challenge_id, credential }` → 200 with a session `set-cookie`, updating `sign_count`/`last_used_at`. Any failure → 401 "Face ID sign-in failed" after a 400 ms delay. Returns `null` for other paths.
+- Challenges: 32 random bytes, single-use (`DELETE … RETURNING`), 5-minute expiry, expired rows purged on each options call. `expectedOrigins = [url.origin, env.DEV_ALLOWED_ORIGIN].filter(Boolean)`.
+
+## Vault PRF unlock + Security page (vault-builder, passkeys brief, Task 9) — `lib/vault-crypto.ts`, `worker/modules/vault.ts`, `app/vault/page.tsx`, `lib/passkey-client.ts`, `app/security/page.tsx`
+- `lib/vault-crypto.ts`: `deriveMasterBits(passphrase: string, setup): Promise<Uint8Array>` (PBKDF2 `deriveBits` 256, same parameters as `unlockVault`; verifies the check value first, throws "Wrong passphrase"); `importMasterKey(bits: Uint8Array): Promise<CryptoKey>` (AES-GCM, **non-extractable**); `wrapMasterBits(bits: Uint8Array, prfOutput: ArrayBuffer, vaultSalt: string, credentialId: string, prfSalt: string): Promise<PrfEntry>`; `unwrapWithPrf(entry: PrfEntry, prfOutput: ArrayBuffer, vaultSalt: string): Promise<CryptoKey>`. The wrapping key = HKDF-SHA256(prfOutput, salt empty, info `"life-admin vault prf v1"`) → AES-GCM; AAD = `"prf-v1:" + vaultSalt + ":" + credentialId`. Callers `fill(0)` the bits after use.
+- `worker/modules/vault.ts`: `GET /api/vault/setup` must return **only** the setup keys (`salt`, `iterations`, `check_iv`, `check_ct`) — not `prf:*` rows. `GET /api/vault/prf` → `{ entries: PrfEntry[] }`; `PUT /api/vault/prf/:credentialId` (the credential must exist in `passkeys` → else 404; fields are base64 with sane max lengths) stores JSON under `prf:<credentialId>`; `DELETE /api/vault/prf/:credentialId`.
+- `lib/passkey-client.ts` (browser): `registerPasskey(label: string): Promise<PasskeyInfo>`, `loginWithPasskey(): Promise<void>`, `prfForVault(entries: PrfEntry[]): Promise<{ credentialId: string; output: ArrayBuffer } | null>` (uses `extensions.prf.evalByCredential`, local random challenge, `userVerification: 'required'`; null when there's no PRF result), and the pure helpers `b64urlToBytes`, `bytesToB64url`, `toCreationOptions(json)`, `toRequestOptions(json)`.
+- Vault screen: when entries exist, "Unlock with Face ID" comes first and "Use passphrase instead" is always visible. After a passphrase unlock with a PRF-capable passkey and no entry, offer "Use Face ID for the vault next time" (`deriveMasterBits` → `prfForVault` → `wrapMasterBits` → PUT). A PRF failure or unwrap failure falls back silently to the passphrase form with the message "Face ID couldn't unlock the vault — use your passphrase". The key is dropped on app lock (window event `life-admin:lock`, emitted by the app shell in Task 10).
+- Security page: list passkeys (label, created, last used, "Vault" badge if a PRF entry exists), "Add Face ID passkey", rename, remove (confirm), "Lock after" minutes setting (1–60) saved via `PUT /api/settings { lockAfterMinutes }`.
+
+## Integration (architect, Task 10 — after QA approves 1–9; merge order upkeep → watchlist → passkeys)
+- `providers` += `upkeep.provider`; `nudgeProviders` += `upkeep.nudgeProvider`; `upkeep.register(r, providers)`,
+  `watchlist.register(r)`, `passkeys.register(r)`; `passkeys.handlePublic` before the session check; `runScheduled`
+  gains `watchlist.refreshStaleProviders(env, now)` (reported as `watchlist`).
+- Nav (`NAV_EXTRA`): Home & Car, Health, Renewals, Watchlist before Apple Calendar; Security before Settings.
+  Home "Due soon" card; lock screen + "Sign in with Face ID" in the app shell; `lib/api.ts` handles `locked: true`.
+
+## v3.1 amendments (architect, Task 10 integration)
+- `PasskeyInfo` gains `credential_id: string` (required). It is the WebAuthn credential id (base64url) — public, not a
+  secret — so the Security and Vault screens can match passkeys to vault PRF entries. Every `/api/passkeys*` response
+  carries it.
+- `GET /api/upkeep/items/:id` → `{ item: UpkeepItemView }` (404 when unknown) — used by `app/upkeep/item`.
+- `lib/passkey-client.ts` additions (Safari user-gesture rule: no awaited fetch inside the tap before
+  `navigator.credentials.*`):
+  - `interface Prepared { challenge_id: string; options: unknown; fetchedAt: number }` — options fetched ahead of the tap
+    (reused while younger than 4 minutes; server challenges live 5).
+  - `prepareRegistration(): Promise<Prepared>` (`POST /api/passkeys/register/options`),
+    `prepareLogin(): Promise<Prepared>` (`POST /api/login/passkey/options`).
+  - `registerPasskey(label: string, prepared?: Prepared): Promise<PasskeyInfo>`,
+    `loginWithPasskey(prepared?: Prepared): Promise<void>` — fall back to fetching options when `prepared` is missing or stale.
+  - `prfForVault(entries: PrfEntry[], freshSalt?: Uint8Array)` — with no entries, `freshSalt` evaluates PRF for a new
+    enrolment (the caller stores that salt in the entry).
+- Window event `life-admin:lock` (no detail): dispatched by the app shell whenever the app locks (idle 401
+  `locked: true`, or back to the foreground after more than `settings.lockAfterMinutes` since the last API activity).
+  The shell also clears the vault key itself; screens holding secrets (vault) listen and drop them.
+- `runScheduled` returns `{ rates, push, watchlist }`; `watchlist` = `{ refreshed }` or `{ error: 'failed' }`.
+- Push deep links: upkeep alerts open `/upkeep/item?id=<entityId>`; upkeep nudges open `/upkeep?area=car`.
+- `/vault?doc=<id>` opens that document after the vault is unlocked (Renewals deep link).
+- TMDB (`worker/integrations/tmdb.ts`): `searchTitles(token, q, fetchImpl?, language = 'pt-BR')` and
+  `getDetails(token, media, tmdbId, fetchImpl?, language = 'pt-BR')` take an optional text language, validated
+  (`^[a-z]{2,3}(-[A-Za-z]{2,4})?$`, anything else → pt-BR); the watchlist passes `settings.locale`. The streaming
+  provider region stays **BR** regardless of language. `getProviders` is unchanged.
+- Watchlist `PUT /api/watchlist/:id`: moving a title out of Watched clears `watched_on` unless the request sends one.
+- Passkey login challenges are **stateless**: `challenge_id = base64url("<challenge>.<expMs>") + "." +
+  base64url(HMAC-SHA256(SESSION_SECRET, "webauthn-login:" + payload))`, valid 5 minutes, so the public options route
+  never writes to D1. Single use is recorded only **after** the assertion signature verifies, as a `login_used` marker
+  row in `webauthn_challenges` (expiry grace +120 s; expired markers purged on each use). A reused challenge → 401
+  "Face ID sign-in failed". Register challenges are unchanged (stored rows, `DELETE … RETURNING`).
+- Upkeep Done / create rules (adds to Task 2):
+  - A back-dated Done (earlier than the asset's last odometer reading) on an item with `interval_km` and no
+    `odometer_km` → 400 "Enter the km reading from <date> for this item".
+  - Create or template apply with a past `last_done_on` (before the last odometer reading) and no km → `next_due_km =
+    asset odometer + 500` (due soon), never a km in the past.
+  - Archiving an asset (`DELETE /api/upkeep/assets/:id`) archives its active items.
+  - `PUT /api/upkeep/items/:id` accepts the item's own (now archived) `asset_id`; any other archived asset → 400.
+  - `app/upkeep/shared.tsx`: `fmtKm(km, locale = 'pt-BR')` and `dueText(item, today, locale = 'pt-BR')`; callers pass
+    `settings.locale` (Home "Due soon" included).
+- `refreshSessionCookie(request, env, url, lockAfterMinutes, now?)`: re-issues the cookie once lastActive is at least
+  min(30 s, idle limit / 10) old, so a 1-minute limit never locks after ~30 s of real idleness.
+- `lib/api.ts`: `setUnauthorizedHandler(fn: (locked: boolean) => void)` — `locked` is true for a `401 { locked: true }`;
+  `lastApiActivity(): number` is the time of the last successful API response.
+
+## Contract change log
+- v3.1 — Task 10 amendments above (`PasskeyInfo.credential_id`, item route, passkey-client prepare API, lock event).
+- v3.1 (PR review) — idle refresh min(30 s, limit/10); TMDB `language` from settings.locale (region BR); watchlist
+  leaving Watched clears `watched_on`; stateless HMAC login challenges with post-verify `login_used` markers; upkeep
+  back-dated km Done, past `last_done_on` km default, asset archive cascade, own archived asset on PUT; locale-aware km.
+- v3 — upkeep (hubs, renewals view, `upkeep` module, `upkeep_due`/`renewal_due` TimedItems, `upkeep_km_due`/
+  `upkeep_odometer` nudges), watchlist (TMDB, `TMDB_API_KEY` secret), passkeys + PRF vault unlock, idle-lock sessions
+  (`v2` cookie, `Settings.lockAfterMinutes` default 5, `/api/session` → `{authenticated, locked}`).

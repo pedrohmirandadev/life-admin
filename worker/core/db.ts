@@ -27,6 +27,7 @@ export const DEFAULT_SETTINGS: Settings = {
   timezone: 'America/Sao_Paulo',
   privacyMode: true,
   monthlyIncomeMinor: null,
+  lockAfterMinutes: 5,
 };
 
 export async function getSettings(env: Env): Promise<Settings> {

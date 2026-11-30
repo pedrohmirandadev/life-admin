@@ -13,7 +13,7 @@ ownership**, and **mocks for every cross-module call**.
 
 | Folder | Owner |
 |---|---|
-| `CONTRACTS.md`, `CLAUDE.md`, `shared/types.ts`, `worker/core/**`, `worker/index.ts`, `components/AppShell.tsx`, `components/ui.tsx`, `app/globals.css`, `app/page.tsx`, `app/layout.tsx`, `app/more/**`, `app/settings/**`, `migrations/0001-0002`, `wrangler.toml`, `package.json`, `scripts/dev.ts`, `scripts/api-server.ts`, `scripts/shims.ts` | architect |
+| `CONTRACTS.md`, `CLAUDE.md`, `shared/types.ts`, `worker/core/**`, `worker/index.ts`, `components/AppShell.tsx`, `components/ui.tsx`, `app/globals.css`, `app/page.tsx`, `app/layout.tsx`, `app/more/**`, `app/settings/**`, `migrations/0001-0002`, `wrangler.toml`, `package.json`, `public/_headers`, `components/app-context.tsx`, `lib/api.ts`, `README.md`, `scripts/dev.ts`, `scripts/api-server.ts`, `scripts/shims.ts` | architect |
 | `worker/modules/finance.ts`, `worker/modules/finance-*.ts`, `app/money/**` (except `app/money/goal/**`), `migrations/0003_finance.sql` | finance-builder |
 | `worker/modules/goals.ts`, `worker/modules/house.ts`, `worker/integrations/bcb.ts`, `app/house/**`, `app/money/goal/**` (to be moved), `components/goal-form.tsx`, `migrations/0004_house.sql` | house-builder (finance-builder agent with the house brief) |
 | `worker/integrations/push.ts`, `app/notifications/**`, `public/sw.js`, `scripts/vapid-keys.ts`, `migrations/0005_push.sql` | reminders-builder (push) |
@@ -22,6 +22,9 @@ ownership**, and **mocks for every cross-module call**.
 | `worker/modules/reminders.ts`, `app/reminders/**` | reminders-builder |
 | `worker/modules/gifts.ts`, `app/gifts/**` | gifts-builder |
 | `worker/integrations/calendar.ts`, `app/calendar/**` | calendar-sync-builder |
+| `worker/modules/upkeep*.ts`, `app/upkeep/**`, `app/renewals/**`, `migrations/0007_upkeep.sql`, `tests/upkeep*.test.ts` | upkeep-builder (v3) |
+| `worker/modules/watchlist.ts`, `worker/integrations/tmdb.ts`, `app/watchlist/**`, `migrations/0008_watchlist.sql`, `tests/watchlist*.test.ts` | watchlist-builder (v3) |
+| `worker/integrations/cbor.ts`, `worker/integrations/webauthn.ts`, `worker/integrations/passkeys.ts`, `lib/passkey-client.ts`, `lib/vault-crypto.ts`, `worker/modules/vault.ts`, `app/vault/**`, `app/security/**`, `migrations/0009_passkeys.sql`, `tests/passkeys*.test.ts`, `tests/vault-crypto*.test.ts`, `tests/fixtures/webauthn.ts` | vault-builder (passkeys brief, v3) |
 | `tests/<module>.test.ts` | the module's builder · `tests/api.test.ts` shared, coordinated by architect |
 
 A builder that needs something outside its folder writes a **contract change request**

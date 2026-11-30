@@ -7,10 +7,14 @@ runs free on Cloudflare.
 ## What's in it
 | Area | What you can do |
 |---|---|
-| Home | House fund ring, this month's spending vs budget, lowest balance in the next 30 days, nudges worth a look, what's coming up. Two columns on a computer. |
+| Home | House fund ring, this month's spending vs budget, lowest balance in the next 30 days, nudges worth a look, upkeep **due soon**, what's coming up. Two columns on a computer. |
 | Money | Accounts with balances (Nubank account + card), **Nubank import** (CSV or OFX — any bank's OFX works) with preview, duplicate detection and undo, categories learned from your corrections, **monthly budgets** per category (optional rollover), bills, subscriptions and **salary**, a **30-day forecast**, and **subscription nudges** (new subscription spotted, price went up, renews in 7 days). |
 | House | House fund plan (re-plans every month), **FGTS** balance and projection, **house simulator** (what price you can buy in a given month, SAC vs Price installments, closing costs, 30%-of-income and 20%-down rules), return estimated from the **CDI rate fetched daily from the Banco Central**. |
 | Vault | Passport, IDs, insurance, warranties… Files and numbers are **encrypted on your device** (AES‑256‑GCM) before upload. Expiry + "start renewal" reminders. Auto-locks after 2 min. |
+| Home & Car · Health | Upkeep checklists from templates (AC filter, oil change, IPVA, licensing, dentist, vaccines…): due by date **or km** (whichever comes first), "Done" logs date, cost and odometer and moves the next due. Health items show as a generic title ("Health appointment") in calendar and notifications unless you opt in. |
+| Renewals | One list of everything that renews or expires: vault documents, insurance, taxes, plans. Overdue on top. |
+| Watchlist | Films and series to watch (Want · Watching · Watched), searched on **TMDB**, with where each one streams in Brazil (refreshed weekly). Works without a TMDB key by adding titles by name. |
+| Security | **Face ID** passkeys to sign in and to unlock the vault (iOS 18+ for the vault); the app **locks itself** after 5 minutes away (1–60, your choice). Password and vault passphrase always keep working. |
 | Gifts | People, birthdays and dates, quick capture ("Mãe: perfume"), bought → expense recorded once, "already gave this" warning |
 | Reminders | Your own reminders (one-off or repeating) + a 90-day agenda of everything |
 | Notifications | **Push notifications** on the iPhone (installed app) and computer for bills, renewals, deposits, expiries, birthdays and important nudges. Sent by an hourly job. |
@@ -62,6 +66,7 @@ node scripts/vapid-keys.ts                          # prints a key pair for push
 npx wrangler secret put VAPID_PUBLIC_KEY
 npx wrangler secret put VAPID_PRIVATE_KEY
 npx wrangler secret put VAPID_SUBJECT               # e.g. mailto:you@example.com
+npx wrangler secret put TMDB_API_KEY                # optional: TMDB v4 "API Read Access Token" for watchlist search
 npm run deploy                                      # next build + wrangler deploy → https://life-admin.<you>.workers.dev
 ```
 Then on your iPhone: open that link in **Safari → Share → Add to Home Screen**.
@@ -75,7 +80,7 @@ push and pull request, and on every push to `main` it applies new D1 migrations 
 - `CLOUDFLARE_API_TOKEN`: Cloudflare dashboard → My Profile → API Tokens → Create Token → template
   **Edit Cloudflare Workers**, then add the permission **Account · D1 · Edit**.
 - `CLOUDFLARE_ACCOUNT_ID`: Cloudflare dashboard → Workers & Pages (shown on the right).
-The secrets `APP_PASSWORD`, `SESSION_SECRET` and the VAPID keys stay in Cloudflare (`wrangler secret put`), not in GitHub.
+The secrets `APP_PASSWORD`, `SESSION_SECRET`, the VAPID keys and `TMDB_API_KEY` stay in Cloudflare (`wrangler secret put`), not in GitHub.
 
 ## Free-tier fit
 Workers 100k requests/day · D1 500 MB · R2 10 GB · Cron Triggers included (one hourly job). Apple delivers web push for free;

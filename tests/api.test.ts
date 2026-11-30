@@ -4,7 +4,10 @@ import assert from 'node:assert/strict';
 import { handle } from '../worker/index.ts';
 import { createD1, applyMigrations, createR2 } from '../scripts/shims.ts';
 import { buildIcs, foldLine, escapeText } from '../worker/integrations/calendar.ts';
+import { createSessionCookie } from '../worker/core/auth.ts';
+import { itemUrl, nudgeUrl } from '../worker/integrations/push.ts';
 import type { Env } from '../worker/env.ts';
+import type { AgendaItem, Nudge } from '../shared/types.ts';
 
 const ORIGIN = 'https://life.example.workers.dev';
 let env: Env;
@@ -58,6 +61,65 @@ test('auth: cross-site writes and tampered cookies are blocked', async () => {
   cookie = saved.slice(0, -2) + 'AA';
   assert.equal((await call('GET', '/api/goals')).status, 401);
   cookie = saved;
+});
+
+test('app lock: idle session returns 401 locked, password login reopens it', async () => {
+  const saved = cookie;
+  const url = new URL(ORIGIN);
+  const cfg = env as Env & { APP_PASSWORD: string; SESSION_SECRET: string };
+
+  // Idle for 6 minutes with the default 5-minute limit → locked.
+  cookie = (await createSessionCookie(cfg, url, Date.now() - 360_000)).split(';')[0]!;
+  const locked = await call('GET', '/api/goals');
+  assert.equal(locked.status, 401);
+  assert.equal(locked.data.locked, true);
+  assert.equal(locked.data.error, 'Locked');
+  assert.deepEqual((await call('GET', '/api/session')).data, { authenticated: false, locked: true });
+
+  // No cookie at all → not locked, just logged out.
+  cookie = '';
+  assert.deepEqual((await call('GET', '/api/session')).data, { authenticated: false, locked: false });
+  const out = await call('GET', '/api/goals');
+  assert.equal(out.status, 401);
+  assert.notEqual(out.data.locked, true);
+
+  // The password reopens it.
+  const login = await call('POST', '/api/login', { password: 'correct horse battery' });
+  assert.equal(login.status, 200);
+  cookie = (login.res.headers.get('set-cookie') ?? '').split(';')[0]!;
+  assert.equal((await call('GET', '/api/goals')).status, 200);
+  assert.deepEqual((await call('GET', '/api/session')).data, { authenticated: true, locked: false });
+
+  // Activity re-issues the cookie with a fresh lastActive, keeping the absolute expiry.
+  const created = Date.now() - 60_000;
+  cookie = (await createSessionCookie(cfg, url, created)).split(';')[0]!;
+  const active = await call('GET', '/api/goals');
+  assert.equal(active.status, 200);
+  const sc = active.res.headers.get('set-cookie') ?? '';
+  const [ver, abs, last] = sc.split(';')[0]!.split('=')[1]!.split('.');
+  assert.equal(ver, 'v2');
+  assert.equal(abs, String(created + 30 * 86400000));
+  assert.ok(Number(last) >= created + 60_000);
+  assert.match(sc, /HttpOnly/);
+
+  // Bearer (Siri) and the calendar feed never use the session.
+  cookie = '';
+  assert.equal((await call('GET', '/api/siri/summary')).status, 401);
+  cookie = saved;
+});
+
+test('settings: lockAfterMinutes 0 and 61 rejected, 10 accepted', async () => {
+  assert.equal((await call('GET', '/api/settings')).data.settings.lockAfterMinutes, 5);
+  for (const bad of [0, 61, 2.5, '10', -1]) {
+    const r = await call('PUT', '/api/settings', { lockAfterMinutes: bad });
+    assert.equal(r.status, 400, `lockAfterMinutes ${String(bad)} must be rejected`);
+  }
+  assert.equal((await call('GET', '/api/settings')).data.settings.lockAfterMinutes, 5);
+  const ok = await call('PUT', '/api/settings', { lockAfterMinutes: 10 });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.data.settings.lockAfterMinutes, 10);
+  assert.equal((await call('GET', '/api/settings')).data.settings.lockAfterMinutes, 10);
+  assert.equal((await call('PUT', '/api/settings', { lockAfterMinutes: 5 })).status, 200);
 });
 
 test('goals: house fund plan matches the spreadsheet and re-plans after deposits', async () => {
@@ -177,6 +239,94 @@ test('agenda + calendar feed: every module appears; feed needs a valid token', a
   // Rotating the link revokes the old one.
   await call('POST', '/api/calendar/token');
   assert.equal((await handle(new Request(ORIGIN + path), env)).status, 404);
+});
+
+// ---- v3 integration: upkeep, watchlist, passkeys wired into the Worker ----------------------------
+
+test('agenda includes upkeep items', async () => {
+  const flat = await call('POST', '/api/upkeep/assets', { kind: 'home', name: 'Flat' });
+  assert.equal(flat.status, 201, JSON.stringify(flat.data));
+  const item = await call('POST', '/api/upkeep/items', { area: 'home', asset_id: flat.data.asset.id, title: 'Clean AC filter', schedule: 'once', next_due_date: '2027-03-10' });
+  assert.equal(item.status, 201, JSON.stringify(item.data));
+  const agenda = (await call('GET', '/api/agenda?from=2026-12-01&days=200')).data.items;
+  const found = agenda.find((i: Json) => i.module === 'upkeep' && i.sourceRef.entityId === item.data.item.id);
+  assert.ok(found, 'the upkeep provider is registered');
+  assert.equal(found.kind, 'upkeep_due');
+  assert.equal(found.date, '2027-03-10');
+  assert.equal(found.title, 'Clean AC filter');
+  // Renewals (served by the upkeep module) see every provider, including the vault.
+  const renewals = (await call('GET', '/api/upkeep/renewals')).data.renewals;
+  assert.ok(renewals.some((r: Json) => r.module === 'vault'), 'renewals merge vault expiries');
+});
+
+test('calendar feed shows generic health title', async () => {
+  const h = await call('POST', '/api/upkeep/items', {
+    area: 'health', title: 'Psychiatrist Dr X', notes: 'bring results', schedule: 'once', next_due_date: '2027-04-02', health_kind: 'appointment',
+  });
+  assert.equal(h.status, 201, JSON.stringify(h.data));
+  const t = await call('POST', '/api/calendar/token');
+  const ics = await (await handle(new Request(ORIGIN + new URL(t.data.url).pathname), env)).text();
+  assert.match(ics, /SUMMARY:Health appointment/);
+  assert.doesNotMatch(ics, /Psychiatrist|bring results/);
+  const agenda = (await call('GET', '/api/agenda?from=2027-04-01&days=5')).data.items;
+  const item = agenda.find((i: Json) => i.sourceRef.entityId === h.data.item.id);
+  assert.equal(item.title, 'Health appointment');
+  assert.equal(item.notes, null);
+});
+
+test('run-jobs reports watchlist refresh without a key', async () => {
+  const r = await call('POST', '/api/system/run-jobs', {});
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.data.watchlist, { refreshed: 0 });
+  assert.ok('rates' in r.data && 'push' in r.data);
+  // The watchlist routes are wired (manual add works without a TMDB key).
+  const add = await call('POST', '/api/watchlist', { title: 'Central do Brasil', media: 'movie', year: 1998 });
+  assert.equal(add.status, 201, JSON.stringify(add.data));
+  assert.equal((await call('GET', '/api/watchlist')).data.items.length, 1);
+});
+
+test('passkey login route reachable without a session, register route not', async () => {
+  const saved = cookie;
+  try {
+    cookie = '';
+    const opts = await call('POST', '/api/login/passkey/options', {});
+    assert.equal(opts.status, 200);
+    assert.equal(typeof opts.data.challenge_id, 'string');
+    assert.equal(opts.data.options.rpId, 'life.example.workers.dev');
+    const bad = await call('POST', '/api/login/passkey/verify', { challenge_id: opts.data.challenge_id, credential: { id: 'AAAA', response: {} } });
+    assert.equal(bad.status, 401);
+    assert.equal(bad.data.error, 'Face ID sign-in failed');
+    assert.equal(bad.res.headers.get('set-cookie'), null);
+    // Public routes still refuse cross-site callers.
+    assert.equal((await call('POST', '/api/login/passkey/options', {}, { headers: { origin: 'https://evil.example' } })).status, 403);
+    // Everything else under /api/passkeys and /api/login/passkey/* needs a session.
+    assert.equal((await call('POST', '/api/passkeys/register/options', {})).status, 401);
+    assert.equal((await call('POST', '/api/passkeys/register/verify', {})).status, 401);
+    assert.equal((await call('GET', '/api/passkeys')).status, 401);
+    assert.equal((await call('GET', '/api/login/passkey/options')).status, 401);
+    assert.equal((await call('POST', '/api/login/passkey/other', {})).status, 401);
+    // A locked (idle) session can't register a passkey either.
+    cookie = (await createSessionCookie(env as Env & { APP_PASSWORD: string; SESSION_SECRET: string }, new URL(ORIGIN), Date.now() - 360_000)).split(';')[0]!;
+    const locked = await call('POST', '/api/passkeys/register/options', {});
+    assert.equal(locked.status, 401);
+    assert.equal(locked.data.locked, true);
+    // An unlocked session can.
+    cookie = saved;
+    const ok = await call('POST', '/api/passkeys/register/options', {});
+    assert.equal(ok.status, 200);
+    assert.equal(ok.data.options.rp.id, 'life.example.workers.dev');
+    assert.deepEqual((await call('GET', '/api/passkeys')).data, { passkeys: [] });
+  } finally { cookie = saved; }
+});
+
+test('push deep links: upkeep items open the item, upkeep nudges open Car', () => {
+  const base = { id: 'upkeep:i1:upkeep_due', kind: 'upkeep_due' as const, title: 'Oil', notes: null, allDay: true, date: '2027-01-01', time: null, tz: 'UTC', recurrence: null, alertsMinutesBefore: [-540], updatedAt: null, seriesId: 'x' } satisfies Omit<AgendaItem, 'module' | 'sourceRef'>;
+  assert.equal(itemUrl({ ...base, module: 'upkeep', sourceRef: { module: 'upkeep', entityId: 'i1' } }), '/upkeep/item?id=i1');
+  assert.equal(itemUrl({ ...base, module: 'upkeep', sourceRef: { module: 'upkeep', entityId: 'a b' } }), '/upkeep/item?id=a%20b');
+  assert.equal(itemUrl({ ...base, module: 'vault', kind: 'doc_expiry', sourceRef: { module: 'vault', entityId: 'd1' } }), '/vault');
+  const nudge = { id: 'upkeep:km:i1:50000', module: 'upkeep', kind: 'upkeep_km_due', severity: 'warn', title: 't', body: null, push: true, actions: [] } satisfies Nudge;
+  assert.equal(nudgeUrl(nudge), '/upkeep?area=car');
+  assert.equal(nudgeUrl({ ...nudge, module: 'finance', kind: 'price_increase' }), '/');
 });
 
 test('ics helpers: escaping, folding, all-day DTEND is the next day', () => {

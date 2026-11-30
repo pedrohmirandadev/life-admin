@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseMoney, formatMoney } from '../lib/money.ts';
+import { get, post, getBytes, setUnauthorizedHandler, lastApiActivity, idleTooLong } from '../lib/api.ts';
 import {
   createVault, unlockVault, encryptDocument, decryptMeta, decryptFile, reencryptMeta, toB64, fromB64,
 } from '../lib/vault-crypto.ts';
@@ -77,4 +78,39 @@ test('vault crypto: IVs never repeat', async () => {
     }
   }
   assert.equal(fromB64(toB64(new Uint8Array([0, 255, 128]))).join(','), '0,255,128');
+});
+
+test('api client: a locked 401 reports locked, a lost session does not, login failures are ignored', async () => {
+  const real = globalThis.fetch;
+  const calls: boolean[] = [];
+  setUnauthorizedHandler((locked) => calls.push(locked));
+  const reply = (status: number, body: object): Response => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+  try {
+    globalThis.fetch = (async () => reply(401, { error: 'Locked', locked: true })) as typeof fetch;
+    await assert.rejects(get('/api/goals'), /Locked/);
+    globalThis.fetch = (async () => reply(401, { error: 'Please log in' })) as typeof fetch;
+    await assert.rejects(get('/api/goals'), /log in/);
+    await assert.rejects(post('/api/login', { password: 'x' }));
+    await assert.rejects(post('/api/login/passkey/verify', {}));
+    assert.deepEqual(calls, [true, false]);
+
+    const before = Date.now();
+    globalThis.fetch = (async () => reply(200, { ok: true })) as typeof fetch;
+    await get('/api/goals');
+    assert.ok(lastApiActivity() >= before);
+    globalThis.fetch = (async () => new Response(new Uint8Array([1, 2]), { status: 200 })) as typeof fetch;
+    await getBytes('/api/vault/docs/x/file');
+    assert.ok(lastApiActivity() >= before);
+  } finally {
+    globalThis.fetch = real;
+    setUnauthorizedHandler(() => {});
+  }
+});
+
+test('idleTooLong: locks only after more than the limit, never before any activity', () => {
+  const t = 1_000_000_000;
+  assert.equal(idleTooLong(0, t, 5), false);
+  assert.equal(idleTooLong(t - 300_000, t, 5), false);
+  assert.equal(idleTooLong(t - 300_001, t, 5), true);
+  assert.equal(idleTooLong(t + 120_000, t, 5), true, 'a clock moved backwards locks');
 });

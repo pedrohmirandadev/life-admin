@@ -39,6 +39,10 @@ const ICONS = {
   person: <><circle cx="12" cy="8.5" r="3.5" /><path d="M5 20c.8-3.6 3.6-5.5 7-5.5s6.2 1.9 7 5.5" /></>,
   bolt: <path d="M13 3 5 13.5h6L10 21l8-10.5h-6z" />,
   income: <path d="M12 20V6M6.5 11.5 12 6l5.5 5.5M5 3.5h14" />,
+  wrench: <path d="M14.5 4.5a4.5 4.5 0 0 0-4.3 5.8L4.5 16a2 2 0 0 0 2.8 2.8l5.7-5.7a4.5 4.5 0 0 0 5.8-4.3l-2.6 2.6-2.6-.6-.6-2.6z" />,
+  heart: <path d="M12 19.5s-7.5-4.6-7.5-10A4.2 4.2 0 0 1 12 7a4.2 4.2 0 0 1 7.5 2.5c0 5.4-7.5 10-7.5 10z" />,
+  film: <><rect x="3.5" y="5" width="17" height="14" rx="2.5" /><path d="M3.5 9.5h17M3.5 14.5h17M8 5v14M16 5v14" /></>,
+  shield: <><path d="M12 3.5 5 6v5.5c0 4.4 3 7.6 7 9 4-1.4 7-4.6 7-9V6z" /><path d="M9 12l2.2 2.2L15.5 10" /></>,
   piggy: <><path d="M5 11.5a6 5 0 0 1 11.5-2H19v3l-1.8 1.2-.7 3.3h-2.5l-.5-1.5h-4l-.5 1.5H6.5L6 15.5a5 5 0 0 1-1-4z" /><path d="M9 7.5h4" /></>,
 } as const;
 
@@ -61,6 +65,7 @@ export const MODULE_ICON: Record<ModuleName, { icon: IconName; color: string }> 
   vault: { icon: 'vault', color: 'var(--indigo)' },
   reminders: { icon: 'bell', color: 'var(--orange)' },
   gifts: { icon: 'gift', color: 'var(--pink)' },
+  upkeep: { icon: 'wrench', color: 'var(--teal)' },
 };
 
 // ---------------------------------------------------------------- page structure
@@ -266,6 +271,7 @@ const NUDGE_ICON: Record<Nudge['kind'], IconName> = {
   subscription_suggest: 'repeat', price_increase: 'repeat', renewal_soon: 'calendar',
   budget_near: 'chart', budget_over: 'chart', low_balance: 'trend', stale_balance: 'money',
   fgts_update: 'house', goal_behind: 'piggy', other: 'sparkle',
+  upkeep_km_due: 'wrench', upkeep_odometer: 'wrench',
 };
 const SEVERITY_COLOR: Record<Nudge['severity'], string> = { info: 'var(--blue)', warn: 'var(--orange)', bad: 'var(--red)' };
 

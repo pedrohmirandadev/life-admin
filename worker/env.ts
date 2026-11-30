@@ -43,6 +43,8 @@ export interface Env {
   VAPID_PRIVATE_KEY?: string;
   /** Contact for push services, e.g. "mailto:you@example.com". */
   VAPID_SUBJECT?: string;
+  /** TMDB v4 read access token (sent as `Bearer`) for watchlist search. Never sent to the browser or logged. */
+  TMDB_API_KEY?: string;
 }
 
 /** Cloudflare Cron Trigger event and context (narrow types; the runtime objects satisfy them). */
