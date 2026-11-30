@@ -1,6 +1,6 @@
 # v3 design — Upkeep hubs (home · car · health · renewals), Watchlist, Face ID
 
-Status: draft for approval · 2026-11-30
+Status: ready for approval · 2026-11-30
 
 ## Intent and the why
 The app already covers money, documents, reminders and gifts. Most of the remaining things people forget fall
@@ -76,6 +76,7 @@ is a static export with client components; imports in worker, lib and tests end 
 - Watchlist uses **TMDB** for posters and streaming info.
 - Health = **option A** (no dose schedules), and items can belong to **other people**.
 - Face ID for **both** app login and the vault.
+- App lock **B**: Face ID whenever the app is opened after 5 minutes away (enforced by the server).
 
 ## Design
 
@@ -166,7 +167,19 @@ and a "Start from templates" checklist on first use.
   - The passphrase form is always available ("Use passphrase instead").
   - If the device doesn't return a PRF result (iOS older than 18), Face ID for the vault stays hidden and only
     login uses Face ID.
-- **App lock:** see the open question below.
+- **App lock (user's choice: B, banking-app style):** the session locks after **5 minutes** of inactivity, and Face ID
+  (or the password) reopens it.
+  - Server-enforced, owned by the architect (`worker/core/auth.ts`). The cookie payload becomes
+    `v2.<absoluteExp>.<lastActive>`, HMAC-signed. Each authenticated `/api/*` request checks
+    `now - lastActive ≤ idle limit` and re-issues the cookie with a fresh `lastActive`. An idle session gets
+    `401 { locked: true }`. The absolute limit stays at 30 days. `v1` cookies are treated as locked.
+  - The idle limit is a setting: `settings.lockAfterMinutes` (1–60, default 5).
+  - The client also locks straight away when the app comes back to the foreground (`visibilitychange`) after more
+    than the limit, so you never see stale screens. The lock screen offers "Unlock with Face ID" first and the
+    password second.
+  - Not affected: Siri/Shortcuts (bearer key), the calendar feed (feed token), push and the cron.
+  - The vault keeps its own Face ID prompt each time it's opened (its key lives only in memory and is dropped on
+    lock).
 - UI: a new **Security** page under More (`app/security/`) to add, rename and remove passkeys and to turn on Face
   ID for the vault. The login screen gets a "Sign in with Face ID" button, offered first once a passkey exists.
 
@@ -186,7 +199,7 @@ and a "Start from templates" checklist on first use.
 | upkeep-builder (new agent, copied from reminders-builder) | `worker/modules/upkeep.ts`, `worker/modules/upkeep-*.ts`, `app/upkeep/**`, `app/renewals/**`, `migrations/0006_upkeep.sql`, `tests/upkeep*.test.ts` |
 | watchlist-builder (new agent) | `worker/modules/watchlist.ts`, `worker/integrations/tmdb.ts`, `app/watchlist/**`, `migrations/0007_watchlist.sql`, `tests/watchlist*.test.ts` |
 | passkey work (vault-builder with a Face ID brief) | `worker/integrations/passkeys.ts`, `worker/integrations/cbor.ts`, `lib/passkey-client.ts`, `lib/vault-crypto.ts` (PRF wrap/unwrap), `app/vault/**`, `app/security/**`, `migrations/0008_passkeys.sql`, `tests/passkeys*.test.ts`, `tests/vault-crypto*.test.ts` |
-| architect | the contract (CONTRACTS.md "v3"), shared types, core, index wiring, nav, Home card, login screen button, `_headers` |
+| architect | the contract (CONTRACTS.md "v3"), shared types, core (incl. idle-lock sessions in `auth.ts` + `lockAfterMinutes` setting), index wiring, nav, Home card, lock/login screen in the app shell, `_headers` |
 
 Merge order: upkeep → watchlist → passkeys, then integrate and run QA end to end.
 
@@ -196,6 +209,7 @@ Merge order: upkeep → watchlist → passkeys, then integrate and run QA end to
   idempotent.
 - Watchlist: TMDB responses mocked (no network in tests), missing key → 503 plus manual add works, duplicate add
   refused, provider refresh batch size.
+- App lock: idle > limit → 401 locked, activity refreshes `lastActive`, absolute 30-day expiry, v1 cookies locked, bearer/feed routes unaffected.
 - Passkeys: CBOR decoder vectors, COSE→JWK, a signature check against a recorded real iOS assertion fixture and a
   generated P-256 key, challenge reuse and expiry rejected, wrong rpId or origin rejected, `UV` flag required;
   PRF wrap/unwrap round-trip, and an entry made for a different vault salt is rejected, with a fallback to the passphrase.
