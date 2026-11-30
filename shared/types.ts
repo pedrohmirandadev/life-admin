@@ -652,6 +652,8 @@ export interface TmdbSearchResult {
 // ---- passkeys / Face ID (worker/integrations/passkeys.ts, migrations/0009_passkeys.sql)
 export interface PasskeyInfo {
   id: string;
+  /** WebAuthn credential id (base64url). Public, not a secret; matches PrfEntry.credential_id. */
+  credential_id: string;
   label: string;
   prf_enabled: boolean;
   created_at: string;

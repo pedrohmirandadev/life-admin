@@ -10,8 +10,19 @@ export class ApiError extends Error {
   }
 }
 
-let onUnauthorized: () => void = () => {};
-export const setUnauthorizedHandler = (fn: () => void): void => { onUnauthorized = fn; };
+/** Called on a 401 from the API: `locked` = the session went idle (app lock), otherwise it is gone (log in again). */
+let onUnauthorized: (locked: boolean) => void = () => {};
+export const setUnauthorizedHandler = (fn: (locked: boolean) => void): void => { onUnauthorized = fn; };
+
+// Time of the last successful API response (the server re-issues the idle-lock cookie on each one).
+let lastActivity = 0;
+export const lastApiActivity = (): number => lastActivity;
+/** Back from the background after more than `minutes` without API activity (or the clock moved back) → lock. */
+export const idleTooLong = (last: number, now: number, minutes: number): boolean =>
+  last > 0 && (now < last || now - last > minutes * 60_000);
+
+/** Login routes answer 401 for a wrong password / failed Face ID: that is not a lost session. */
+const isLoginPath = (path: string): boolean => path === '/api/login' || path.startsWith('/api/login/');
 
 type JsonBody = Record<string, unknown>;
 
@@ -35,7 +46,8 @@ async function request(method: string, path: string, body?: JsonBody | Uint8Arra
 async function parse<T>(res: Response, path: string): Promise<T> {
   const type = res.headers.get('content-type') || '';
   const data = (type.includes('application/json') ? await res.json() : {}) as Record<string, unknown>;
-  if (res.status === 401 && path !== '/api/login') onUnauthorized();
+  if (res.ok) lastActivity = Date.now();
+  if (res.status === 401 && !isLoginPath(path)) onUnauthorized(data.locked === true);
   if (!res.ok) throw new ApiError(res.status, typeof data.error === 'string' ? data.error : `Request failed (${res.status})`, data);
   return data as T;
 }
@@ -47,6 +59,7 @@ export async function api<T = Record<string, unknown>>(method: string, path: str
 export async function getBytes(path: string): Promise<Uint8Array<ArrayBuffer>> {
   const res = await request('GET', path);
   if (!res.ok) return parse<never>(res, path);
+  lastActivity = Date.now();
   return new Uint8Array(await res.arrayBuffer());
 }
 

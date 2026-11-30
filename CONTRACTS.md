@@ -319,7 +319,7 @@ export type WatchStatus = 'want' | 'watching' | 'watched' | 'dropped';
 export interface WatchProvider { id: number; name: string; logo_path: string | null; type: 'flatrate' | 'free' | 'ads' | 'rent' | 'buy' }
 export interface WatchItem { id: string; tmdb_id: number | null; media: 'movie' | 'tv'; title: string; original_title: string | null; year: number | null; poster_path: string | null; genres: string[]; providers: WatchProvider[]; providers_checked_on: ISODate | null; status: WatchStatus; rating: number | null; watched_on: ISODate | null; progress: string | null; notes: string | null; added_at: string; updated_at: string }
 export interface TmdbSearchResult { tmdb_id: number; media: 'movie' | 'tv'; title: string; original_title: string | null; year: number | null; poster_path: string | null; overview: string | null }
-export interface PasskeyInfo { id: string; label: string; prf_enabled: boolean; created_at: string; last_used_at: string | null }
+export interface PasskeyInfo { id: string; credential_id: string /* v3.1 */; label: string; prf_enabled: boolean; created_at: string; last_used_at: string | null }
 export interface PrfEntry { credential_id: string; prf_salt: string; iv: string; wrapped: string }
 // NudgeKind += 'upkeep_km_due' | 'upkeep_odometer'
 ```
@@ -438,7 +438,32 @@ Consumes Task 7 and `createSessionCookie` (Core v3). Produces:
 - Nav (`NAV_EXTRA`): Home & Car, Health, Renewals, Watchlist before Apple Calendar; Security before Settings.
   Home "Due soon" card; lock screen + "Sign in with Face ID" in the app shell; `lib/api.ts` handles `locked: true`.
 
+## v3.1 amendments (architect, Task 10 integration)
+- `PasskeyInfo` gains `credential_id: string` (required). It is the WebAuthn credential id (base64url) — public, not a
+  secret — so the Security and Vault screens can match passkeys to vault PRF entries. Every `/api/passkeys*` response
+  carries it.
+- `GET /api/upkeep/items/:id` → `{ item: UpkeepItemView }` (404 when unknown) — used by `app/upkeep/item`.
+- `lib/passkey-client.ts` additions (Safari user-gesture rule: no awaited fetch inside the tap before
+  `navigator.credentials.*`):
+  - `interface Prepared { challenge_id: string; options: unknown; fetchedAt: number }` — options fetched ahead of the tap
+    (reused while younger than 4 minutes; server challenges live 5).
+  - `prepareRegistration(): Promise<Prepared>` (`POST /api/passkeys/register/options`),
+    `prepareLogin(): Promise<Prepared>` (`POST /api/login/passkey/options`).
+  - `registerPasskey(label: string, prepared?: Prepared): Promise<PasskeyInfo>`,
+    `loginWithPasskey(prepared?: Prepared): Promise<void>` — fall back to fetching options when `prepared` is missing or stale.
+  - `prfForVault(entries: PrfEntry[], freshSalt?: Uint8Array)` — with no entries, `freshSalt` evaluates PRF for a new
+    enrolment (the caller stores that salt in the entry).
+- Window event `life-admin:lock` (no detail): dispatched by the app shell whenever the app locks (idle 401
+  `locked: true`, or back to the foreground after more than `settings.lockAfterMinutes` since the last API activity).
+  The shell also clears the vault key itself; screens holding secrets (vault) listen and drop them.
+- `runScheduled` returns `{ rates, push, watchlist }`; `watchlist` = `{ refreshed }` or `{ error: 'failed' }`.
+- Push deep links: upkeep alerts open `/upkeep/item?id=<entityId>`; upkeep nudges open `/upkeep?area=car`.
+- `/vault?doc=<id>` opens that document after the vault is unlocked (Renewals deep link).
+- `lib/api.ts`: `setUnauthorizedHandler(fn: (locked: boolean) => void)` — `locked` is true for a `401 { locked: true }`;
+  `lastApiActivity(): number` is the time of the last successful API response.
+
 ## Contract change log
+- v3.1 — Task 10 amendments above (`PasskeyInfo.credential_id`, item route, passkey-client prepare API, lock event).
 - v3 — upkeep (hubs, renewals view, `upkeep` module, `upkeep_due`/`renewal_due` TimedItems, `upkeep_km_due`/
   `upkeep_odometer` nudges), watchlist (TMDB, `TMDB_API_KEY` secret), passkeys + PRF vault unlock, idle-lock sessions
   (`v2` cookie, `Settings.lockAfterMinutes` default 5, `/api/session` → `{authenticated, locked}`).

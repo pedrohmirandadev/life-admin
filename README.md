@@ -7,10 +7,14 @@ runs free on Cloudflare.
 ## What's in it
 | Area | What you can do |
 |---|---|
-| Home | House fund ring, this month's spending vs budget, lowest balance in the next 30 days, nudges worth a look, what's coming up. Two columns on a computer. |
+| Home | House fund ring, this month's spending vs budget, lowest balance in the next 30 days, nudges worth a look, upkeep **due soon**, what's coming up. Two columns on a computer. |
 | Money | Accounts with balances (Nubank account + card), **Nubank import** (CSV or OFX — any bank's OFX works) with preview, duplicate detection and undo, categories learned from your corrections, **monthly budgets** per category (optional rollover), bills, subscriptions and **salary**, a **30-day forecast**, and **subscription nudges** (new subscription spotted, price went up, renews in 7 days). |
 | House | House fund plan (re-plans every month), **FGTS** balance and projection, **house simulator** (what price you can buy in a given month, SAC vs Price installments, closing costs, 30%-of-income and 20%-down rules), return estimated from the **CDI rate fetched daily from the Banco Central**. |
 | Vault | Passport, IDs, insurance, warranties… Files and numbers are **encrypted on your device** (AES‑256‑GCM) before upload. Expiry + "start renewal" reminders. Auto-locks after 2 min. |
+| Home & Car · Health | Upkeep checklists from templates (AC filter, oil change, IPVA, licensing, dentist, vaccines…): due by date **or km** (whichever comes first), "Done" logs date, cost and odometer and moves the next due. Health items show as a generic title ("Health appointment") in calendar and notifications unless you opt in. |
+| Renewals | One list of everything that renews or expires: vault documents, insurance, taxes, plans. Overdue on top. |
+| Watchlist | Films and series to watch (Want · Watching · Watched), searched on **TMDB**, with where each one streams in Brazil (refreshed weekly). Works without a TMDB key by adding titles by name. |
+| Security | **Face ID** passkeys to sign in and to unlock the vault (iOS 18+ for the vault); the app **locks itself** after 5 minutes away (1–60, your choice). Password and vault passphrase always keep working. |
 | Gifts | People, birthdays and dates, quick capture ("Mãe: perfume"), bought → expense recorded once, "already gave this" warning |
 | Reminders | Your own reminders (one-off or repeating) + a 90-day agenda of everything |
 | Notifications | **Push notifications** on the iPhone (installed app) and computer for bills, renewals, deposits, expiries, birthdays and important nudges. Sent by an hourly job. |

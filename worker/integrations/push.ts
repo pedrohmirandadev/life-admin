@@ -10,7 +10,7 @@ import type { Router } from '../core/router.ts';
 import type { NudgeProvider } from '../core/nudges.ts';
 import type { TimedItemProvider } from '../core/timed-items.ts';
 import type { Env } from '../env.ts';
-import type { AgendaItem, PushDevice, PushStatus, Settings } from '../../shared/types.ts';
+import type { AgendaItem, Nudge, PushDevice, PushStatus, Settings } from '../../shared/types.ts';
 
 export type FetchImpl = (url: string, init: RequestInit) => Promise<Response>;
 
@@ -270,9 +270,13 @@ export function itemUrl(item: AgendaItem): string {
     case 'vault': return '/vault';
     case 'gifts': return '/gifts';
     case 'reminders': return '/reminders';
+    case 'upkeep': return `/upkeep/item?id=${encodeURIComponent(item.sourceRef.entityId)}`;
     default: return '/';
   }
 }
+
+/** Where tapping a nudge notification lands. Upkeep nudges are all about the car (km due, odometer). */
+export const nudgeUrl = (n: Nudge): string => (n.module === 'upkeep' ? '/upkeep?area=car' : '/');
 
 function whenText(item: AgendaItem, today: string): string {
   const diff = diffDays(today, item.date);
@@ -346,7 +350,7 @@ export async function dispatchNotifications(env: Env, settings: Settings, deps: 
   for (const n of nudges) {
     if (!n.push) continue;
     const key = `nudge:${n.id}`;
-    valid.set(key, { title: clip(priv(n.title), 120), body: clip(n.body ? priv(n.body) : '', 200), url: '/' });
+    valid.set(key, { title: clip(priv(n.title), 120), body: clip(n.body ? priv(n.body) : '', 200), url: nudgeUrl(n) });
     await enqueue(key, now, false);
   }
 

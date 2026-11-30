@@ -19,18 +19,23 @@ import * as vault from './modules/vault.ts';
 import * as reminders from './modules/reminders.ts';
 import * as gifts from './modules/gifts.ts';
 import * as house from './modules/house.ts';
+import * as upkeep from './modules/upkeep.ts';
+import * as watchlist from './modules/watchlist.ts';
 import * as calendar from './integrations/calendar.ts';
 import * as bcb from './integrations/bcb.ts';
 import * as push from './integrations/push.ts';
 import * as shortcuts from './integrations/shortcuts.ts';
+import * as passkeys from './integrations/passkeys.ts';
 import type { Env, ExecutionContext, ScheduledController } from './env.ts';
 import type { Settings } from '../shared/types.ts';
 
 /** Every module that has dates. Add a provider here and it shows up in the agenda and Apple Calendar. */
-export const providers: TimedItemProvider[] = [finance.provider, goals.provider, vault.provider, reminders.provider, gifts.provider];
+export const providers: TimedItemProvider[] = [
+  finance.provider, goals.provider, vault.provider, reminders.provider, gifts.provider, upkeep.provider,
+];
 
 /** Every module that has nudges. They show on Home and, when push-worthy, as notifications. */
-export const nudgeProviders: NudgeProvider[] = [finance.nudgeProvider, house.nudgeProvider];
+export const nudgeProviders: NudgeProvider[] = [finance.nudgeProvider, house.nudgeProvider, upkeep.nudgeProvider];
 
 export const LOCALES = ['pt-BR', 'en-US', 'en-GB', 'es-ES', 'pt-PT'] as const;
 
@@ -77,23 +82,31 @@ function buildRouter(): Router {
   nudges.register(r, nudgeProviders);
   push.register(r);
   shortcuts.register(r);
+  upkeep.register(r, providers);
+  watchlist.register(r);
+  passkeys.register(r);
 
   // Run the hourly jobs now (handy in local dev, where there is no Cron Trigger).
   r.post('/api/system/run-jobs', async ({ env }) => json(await runScheduled(env)));
   return r;
 }
 
-/** The hourly Cron Trigger: refresh CDI/Selic (daily) and send due notifications. Each task fails on its own. */
-export async function runScheduled(env: Env, now: Date = new Date()): Promise<{ rates: unknown; push: unknown }> {
+/**
+ * The hourly Cron Trigger: refresh CDI/Selic (daily), send due notifications and refresh stale watchlist
+ * streaming providers (each title weekly, a few per run). Each task fails on its own.
+ */
+export async function runScheduled(env: Env, now: Date = new Date()): Promise<{ rates: unknown; push: unknown; watchlist: unknown }> {
   const settings = await getSettings(env);
-  const [rates, sent] = await Promise.allSettled([
+  const [rates, sent, watch] = await Promise.allSettled([
     bcb.refreshRatesIfStale(env, now),
     push.dispatchNotifications(env, settings, { providers, nudgeProviders }, now),
+    watchlist.refreshStaleProviders(env, now),
   ]);
   const report = (r: PromiseSettledResult<unknown>): unknown => (r.status === 'fulfilled' ? r.value : { error: 'failed' });
   if (rates.status === 'rejected') console.error('Rates refresh failed');
   if (sent.status === 'rejected') console.error('Notification dispatch failed');
-  return { rates: report(rates), push: report(sent) };
+  if (watch.status === 'rejected') console.error('Watchlist refresh failed');
+  return { rates: report(rates), push: report(sent), watchlist: report(watch) };
 }
 
 const router = buildRouter();
@@ -119,6 +132,9 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   if (url.pathname === '/api/logout' && request.method === 'POST') {
     return json({ ok: true }, 200, { 'set-cookie': clearSessionCookie(url) });
   }
+  // Face ID sign-in: only POST /api/login/passkey/{options,verify} are public (null for anything else).
+  const publicPasskey = await passkeys.handlePublic(request, env, url);
+  if (publicPasskey) return publicPasskey;
 
   // Siri / Shortcuts: a revocable bearer key opens /api/siri/* and nothing else.
   if (url.pathname.startsWith('/api/siri/')) {

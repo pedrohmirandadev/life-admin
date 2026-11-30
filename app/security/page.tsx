@@ -10,9 +10,6 @@ import { useApp } from '../../components/app-context';
 import { str } from '../../components/FormDialog';
 import { Chip, ErrorCard, Group, Loading, PageHeader, Row, Section, useLoad } from '../../components/ui';
 
-/** The API also sends the (non-secret) credential id so vault Face ID entries can be matched. */
-type PasskeyRow = PasskeyInfo & { credential_id?: string };
-
 const when = (iso: string): string => fmtDate(iso.slice(0, 10), { day: 'numeric', month: 'short', year: 'numeric' });
 
 export default function SecurityPage() {
@@ -22,7 +19,7 @@ export default function SecurityPage() {
   const [error, setError] = useState<string | null>(null);
   const { data, error: loadError, reload } = useLoad(async () => {
     const [{ passkeys }, prf] = await Promise.all([
-      get<{ passkeys: PasskeyRow[] }>('/api/passkeys'),
+      get<{ passkeys: PasskeyInfo[] }>('/api/passkeys'),
       get<{ entries: PrfEntry[] }>('/api/vault/prf').catch(() => ({ entries: [] as PrfEntry[] })),
     ]);
     return { passkeys, vaultIds: new Set(prf.entries.map((e) => e.credential_id)) };
@@ -72,7 +69,7 @@ export default function SecurityPage() {
     router.push('/vault');
   };
 
-  const rename = (p: PasskeyRow): void => openForm({
+  const rename = (p: PasskeyInfo): void => openForm({
     title: 'Rename passkey',
     fields: [{ name: 'label', label: 'Name', value: p.label, max: 60, required: true }],
     onSubmit: async (v) => {
@@ -81,7 +78,7 @@ export default function SecurityPage() {
     },
   });
 
-  const remove = async (p: PasskeyRow): Promise<void> => {
+  const remove = async (p: PasskeyInfo): Promise<void> => {
     const msg = `Remove “${p.label}”? You can still sign in with your password and open the vault with your passphrase. Your documents are not affected.`;
     if (!(await confirm(msg, { confirmLabel: 'Remove', danger: true }))) return;
     try {
@@ -103,9 +100,9 @@ export default function SecurityPage() {
         {data.passkeys.map((p) => (
           <Row key={p.id} icon="vault" color="var(--indigo)" title={p.label}
             sub={`Added ${when(p.created_at)} · ${p.last_used_at ? `last used ${when(p.last_used_at)}` : 'not used yet'}`}
-            value={p.credential_id && data.vaultIds.has(p.credential_id) ? <Chip tone="good">Vault</Chip> : undefined}>
+            value={data.vaultIds.has(p.credential_id) ? <Chip tone="good">Vault</Chip> : undefined}>
             <div className="actions">
-              {!(p.credential_id && data.vaultIds.has(p.credential_id)) && supported && (
+              {!(data.vaultIds.has(p.credential_id)) && supported && (
                 <button className="ghost" onClick={enrolVault}>Turn on Face ID for the vault</button>
               )}
               <button className="ghost" onClick={() => rename(p)}>Rename</button>

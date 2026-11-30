@@ -18,6 +18,11 @@ export interface AppApi {
   closeDialog: () => void;
   vaultKey: CryptoKey | null;
   setVaultKey: (k: CryptoKey | null) => void;
+  /**
+   * The session is idle-locked (lock screen showing). Pages are unmounted while locked, so to react to a lock listen
+   * for the window event `life-admin:lock` (fired on every lock and sign-out); the shell already clears vaultKey.
+   */
+  locked: boolean;
   logout: () => Promise<void>;
 }
 

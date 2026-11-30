@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { Suspense, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useSearchParams } from 'next/navigation';
 import { del, get, getBytes, post, put } from '../../lib/api';
 import { daysBetween, fmtDate } from '../../lib/format';
 import * as vc from '../../lib/vault-crypto';
@@ -175,7 +176,7 @@ const clearSession = (k: string): void => { try { sessionStorage.removeItem(k); 
 async function canOfferFaceId(entries: PrfEntry[], force: boolean): Promise<boolean> {
   try {
     if (!passkeysSupported()) return false;
-    const { passkeys } = await get<{ passkeys: (PasskeyInfo & { credential_id?: string })[] }>('/api/passkeys');
+    const { passkeys } = await get<{ passkeys: PasskeyInfo[] }>('/api/passkeys');
     return shouldOfferFaceId({
       supported: true, passkeys, entryCredentialIds: entries.map((e) => e.credential_id),
       unavailable: force ? false : getFlag(FLAG_PRF_UNAVAILABLE), declined: force ? false : getFlag(FLAG_OFFER_DECLINED),
@@ -225,21 +226,37 @@ function DocView({ item, setup, onEdit, onDelete, onClose }: {
 }
 
 export default function VaultPage() {
+  return <Suspense fallback={<Loading />}><VaultScreen /></Suspense>;
+}
+
+function VaultScreen() {
   const app = useApp();
   const { vaultKey, setVaultKey, openForm, toast, confirm, showDialog, closeDialog, today } = app;
   const { data, error, reload } = useLoad(async () => {
     const setup = await get<VaultSetup>('/api/vault/setup');
     if (!setup.configured || !vaultKey) {
       const entries = setup.configured ? (await get<{ entries: PrfEntry[] }>('/api/vault/prf').catch(() => ({ entries: [] as PrfEntry[] }))).entries : [];
-      return { setup, entries, docs: [] as DocWithMeta[], people: [] as PersonWithNext[] };
+      return { setup, entries, docs: [] as DocWithMeta[], people: [] as PersonWithNext[], key: null as CryptoKey | null };
     }
     const [{ docs }, { people }] = await Promise.all([
       get<{ docs: VaultDoc[] }>('/api/vault/docs'),
       get<{ people: PersonWithNext[] }>('/api/people'),
     ]);
     const metas = await Promise.all(docs.map((d) => vc.decryptMeta(vaultKey, d).catch((): VaultMeta => ({ title: '(cannot decrypt)' }))));
-    return { setup, entries: [] as PrfEntry[], docs: docs.map((doc, i) => ({ doc, meta: metas[i]! })), people };
+    return { setup, entries: [] as PrfEntry[], docs: docs.map((doc, i) => ({ doc, meta: metas[i]! })), people, key: vaultKey as CryptoKey | null };
   }, [vaultKey]);
+
+  // Deep link `/vault?doc=<id>` (from Renewals): once unlocked and the docs are decrypted, open that document once.
+  const wantedDoc = useSearchParams()?.get('doc') ?? null;
+  const openedDoc = useRef<string | null>(null);
+  const openDocRef = useRef<((item: DocWithMeta) => void) | null>(null);
+  useEffect(() => {
+    if (!wantedDoc || !vaultKey || !data || data.key !== vaultKey || openedDoc.current === wantedDoc) return;
+    openedDoc.current = wantedDoc;
+    const item = data.docs.find((d) => d.doc.id === wantedDoc);
+    if (item) openDocRef.current?.(item);
+    else toast('That document is no longer in the vault', 'bad');
+  }, [wantedDoc, vaultKey, data, toast]);
 
   // The app shell announces an app lock (idle or returning after a long time away): drop the key at once.
   useEffect(() => {
@@ -309,6 +326,8 @@ export default function VaultPage() {
       }}
     />,
   );
+
+  openDocRef.current = openDoc;
 
   return (
     <>
