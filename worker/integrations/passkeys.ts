@@ -32,7 +32,7 @@ const origins = (env: Env, url: URL): string[] => [url.origin, env.DEV_ALLOWED_O
 async function newChallenge(env: Env, purpose: 'register' | 'login'): Promise<{ id: string; challenge: string }> {
   await run(env, 'DELETE FROM webauthn_challenges WHERE expires_at < ?', Date.now());
   if (purpose === 'login') {
-    // Public endpoint: cap live login challenges so it can't be used to burn the D1 write quota.
+    // Public endpoint: cap live login challenges to bound the table size (each call still writes a couple of rows).
     await run(env, `DELETE FROM webauthn_challenges WHERE purpose = 'login' AND id IN
       (SELECT id FROM webauthn_challenges WHERE purpose = 'login' ORDER BY expires_at DESC LIMIT -1 OFFSET ?)`, MAX_LOGIN_CHALLENGES - 1);
   }

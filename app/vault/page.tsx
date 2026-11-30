@@ -95,7 +95,7 @@ function UnlockVault({ setup, entries, onUnlocked }: { setup: VaultSetup; entrie
     try {
       const key = await vc.unlockVault(pw, setup);
       if (await canOfferFaceId(entries, enrolRequested)) setOffer(key);
-      else { setPw(''); onUnlocked(key); }
+      else { setPw(''); clearSession(FLAG_ENROL); onUnlocked(key); }
     } catch (err) { setError(err instanceof Error ? err.message : 'Could not unlock'); } finally { setBusy(false); }
   }
 

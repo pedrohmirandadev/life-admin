@@ -44,14 +44,21 @@ export default function SecurityPage() {
 
   const add = (): void => {
     // Fetch the challenge now so the passkey prompt can start straight from the tap (Safari drops the gesture after a fetch).
-    const prepared = prepareRegistration().catch(() => undefined);
+    let prepared = prepareRegistration().catch(() => undefined);
     openForm({
     title: 'Add Face ID passkey',
     intro: 'Your phone will ask for Face ID. The passkey stays on your devices (and iCloud Keychain); the server keeps only its public key.',
     submitLabel: 'Continue',
     fields: [{ name: 'label', label: 'Name', value: 'Face ID', max: 60, required: true }],
     onSubmit: async (v) => {
-      await registerPasskey(str(v.label) || 'Face ID', await prepared);
+      const used = await prepared;
+      try {
+        await registerPasskey(str(v.label) || 'Face ID', used);
+      } catch (e) {
+        // The challenge is single-use: fetch fresh options so a retry in this dialog works.
+        prepared = prepareRegistration().catch(() => undefined);
+        throw e;
+      }
       toast('Face ID added');
       reload();
     },
