@@ -12,6 +12,7 @@ import { b64urlDecode, b64urlEncode, verifyAssertion, verifyRegistration } from 
 
 const CHALLENGE_TTL_MS = 5 * 60_000;
 const FAIL_DELAY_MS = 400;
+const MARKER_GRACE_MS = 120_000;
 const userId = async (): Promise<string> =>
   b64urlEncode(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('life-admin-single-user')));
 
@@ -81,8 +82,10 @@ async function openLoginChallenge(env: Env, token: unknown): Promise<{ challenge
 async function markLoginChallengeUsed(env: Env, challenge: string, expiresAt: number): Promise<boolean> {
   await run(env, "DELETE FROM webauthn_challenges WHERE purpose = 'login_used' AND expires_at < ?", Date.now());
   const r = await run(env, "INSERT INTO webauthn_challenges (id, challenge, purpose, expires_at) VALUES (?, ?, 'login_used', ?) ON CONFLICT(id) DO NOTHING",
-    `used:${challenge}`, challenge, expiresAt);
-  return changes(r) === 1;
+    `used:${challenge}`, challenge, expiresAt + MARKER_GRACE_MS);
+  // The marker outlives the token by more than any accept tolerance or request time, so a purge can never
+  // free a still-acceptable token. Re-check the window after the write: a token that expired in flight is refused.
+  return changes(r) === 1 && Date.now() <= expiresAt;
 }
 
 function credentialResponse(b: Body): { id: string; response: Record<string, string> } {
