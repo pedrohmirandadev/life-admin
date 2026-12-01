@@ -600,6 +600,8 @@ export interface UpkeepTemplate {
   /** For `fixed` yearly templates (e.g. flu vaccine in April). */
   fixed_month: number | null;
   lead_days: number;
+  /** v4.1: who the template is for (pet templates only apply to pets, the rest only to me or a person). */
+  for: 'person' | 'pet';
 }
 
 export interface DueItem {
@@ -718,6 +720,9 @@ export interface Allowance {
   gap_minor: Minor;
 }
 
+/** v4.1: a category total. `category_id` lets the app translate built-in names (catLabel); `category` is the stored name. */
+export interface CategorySpend { category_id: string; category: string; spent_minor: Minor }
+
 export interface ForecastWarning {
   /** Lowest forecast day when its balance is below settings.allowanceCushionMinor, else null. */
   tight_date: ISODate | null;
@@ -734,7 +739,7 @@ export interface WeekReview {
   result: Allowance;
   /** Preview of the following week (nothing spent yet; carry 0 when it starts a new month). */
   next: Allowance;
-  by_category: { category: string; spent_minor: Minor }[];
+  by_category: CategorySpend[];
   /** Only budgets that are `near` or `over`. */
   budgets: BudgetStatus[];
   warning: ForecastWarning;
@@ -751,12 +756,15 @@ export interface MonthReview {
   income_minor: Minor;
   /** Net cat_savings transfers out (goal contributions are not added). */
   saved_minor: Minor;
-  top_categories: { category: string; spent_minor: Minor }[];
+  top_categories: CategorySpend[];
   weeks_within: number;
   weeks_total: number;
-  budgets_over: string[];
+  budgets_over: { category_id: string; category: string }[];
   goals: { id: string; name: string; progress: number; status: GoalPlan['status'] }[];
-  /** Titles are privacy-safe (timedTitle). */
+  /**
+   * v4.1: `title` = upkeep's `timedTitle(item, owner, settings)` (generic for private health/pet items, and it already
+   * names the owner when details are shown); `owner` = the person/pet name only for health items with details shown.
+   */
   upkeep_done: { title: string; area: UpkeepArea; owner: string | null; done_on: ISODate }[];
   watched: { id: string; title: string; rating: number | null }[];
   birthdays: { person: string; date: ISODate; gift_given: boolean }[];
@@ -773,6 +781,6 @@ export interface YearReview {
   house_fund: GoalPlanRow[] | null;
   top_films: { id: string; title: string; rating: number }[];
   upkeep_by_area: Record<UpkeepArea, number>;
-  top_categories: { category: string; spent_minor: Minor }[];
+  top_categories: CategorySpend[];
   reviewed_at: string | null;
 }

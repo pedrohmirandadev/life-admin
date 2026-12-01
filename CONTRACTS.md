@@ -494,7 +494,7 @@ Consumes Task 7 and `createSessionCookie` (Core v3). Produces:
 
 ---
 
-# v4 — Status: frozen v4 (2026-12-01)
+# v4 — Status: built v4.1 (2026-12-01)
 
 New features: the Sunday **weekly review** with a goal-first **weekly allowance**, **Month / Year in review**, **pets**
 (people with `kind = 'pet'`) in Gifts and the Health hub, a **Português** UI option and a per-device
@@ -670,7 +670,54 @@ Each of Tasks 1–8 ends with `npm run check && npx next build && node scripts/c
 - `package.json` `check`: `tsc --noEmit && node scripts/check-i18n.ts app components && node --test …`.
 - Tests: `nudge titles follow uiLanguage`; `review push deep link`; `allowance endpoint behind the lock`.
 
+## v4.1 amendments (architect, Task 9 integration) — recording what builders and QA changed
+Source of truth: `shared/types.ts`; the local duplicates (`*Out` in `worker/modules/review.ts`, `*Data` in
+`app/review/page.tsx`, `BaseTemplate & { for }` in `worker/modules/upkeep-templates.ts`) are gone.
+- Category rows carry their id so the app can translate built-in names:
+  `export interface CategorySpend { category_id: string; category: string; spent_minor: Minor }` —
+  `WeekReview.by_category`, `MonthReview.top_categories` and `YearReview.top_categories` are `CategorySpend[]`;
+  `MonthReview.budgets_over: { category_id: string; category: string }[]` (was `string[]`).
+- `MonthReview.upkeep_done[].title` = upkeep's `timedTitle(item, owner, settings)` (review.ts imports it; no local
+  privacy adapter): private health items get the per-kind generic title (`upkeep.generic.<health_kind|none>`, e.g.
+  "Health exam" / "Exame de saúde"), private pet items "Pet care" / "Cuidados do pet", shown items name the owner
+  ("Dentist — Ana", "Thor: V10 vaccine"). `owner` = the person/pet name only for health items with details shown, else
+  null. Same words as the calendar and pushes in both languages. (`upkeepDone(env, settings, from, to)` is exported for tests.)
+- `UpkeepTemplate.for: 'person' | 'pet'` (required). `GET /api/upkeep/templates?person_id=` filters: no parameter →
+  every template; `person_id=` (empty) → "me" (person templates); a person → person templates; a pet → that species'
+  pet templates (`dog` / `cat` / anything else `other`); an unknown id → 404. Apply rejects a pet template for a person and the reverse (400).
+- `timedTitle(item: Pick<UpkeepItem, 'area' | 'title' | 'health_kind' | 'show_details'>, owner: { name: string; kind:
+  'person' | 'pet' } | null, settings: Pick<Settings, 'uiLanguage'>): string` lives in `worker/modules/upkeep-schedule.ts`.
+- Category labels: server `categoryLabel(settings, id, name): string` (`worker/modules/finance-insights.ts`, keys
+  `finance.cat.<id>`); client `catLabel(t, id, name?): string` (`lib/i18n/money.ts`, keys `money.cat.<id>`). Built-in
+  ids are translated, custom categories keep their stored name. Home, Money and Review use them.
+- `matchBillPayments` lives in `worker/modules/review-match.ts` (with `matchSpan(bill)`), not in finance-insights.
+- Review `register(router: Router, providers: TimedItemProvider[], opts?: { now?: () => Date })` — `opts.now` is a test
+  clock. All `/api/review/*` routes sit behind the unlocked cookie session (idle lock → `401 { locked: true }`); Siri
+  bearer keys never open them.
+- Review month/year nudges name the period that **ended** (`review:month:<previous month>`,
+  `review:year:<previous year>`; "November in review is ready" / "A revisão de novembro está pronta"); the week nudge names the week whose Sunday it is (or the previous week until the next
+  Sunday).
+- Wiring: `review.register(r, providers)` in `worker/index.ts`; `nudgeProviders` = finance, house, upkeep, **review**.
+  Push deep links (`worker/integrations/push.ts`): `nudgeUrl(n)` for `review:<week|month|year>:<key>` →
+  `/review?period=<period>&key=<key>` (anything malformed → `/review`).
+- Client (architect): `lib/nav.ts` (`NAV_MAIN`, `NAV_EXTRA`, `TABS`, `ON_TABS`; `labelKey` i18n keys — pt tabs read
+  "Dinheiro" / "Casa", the Watchlist row "Para assistir"; "Weekly review" `/review` in More and the sidebar);
+  `lib/allowance-card.ts` `allowanceCard(a: Allowance): AllowanceCardView` (`left` / `over` / `no_income` /
+  `over_committed` — never a negative allowance); `lib/ui-language.ts` `loadUiLanguage()` / `saveUiLanguage(lang)`
+  (`localStorage['la:lang']`, try/catch) — the shell saves `settings.uiLanguage` whenever settings load or change and
+  starts the login / lock screens (and passkey-client messages, via `setDateLanguage`) in it; `<html lang>` follows.
+- `app/upkeep/shared.tsx` `dueText(item, today, locale, t?)`: Home passes its `t`.
+- Home allowance card (`settings.showAllowanceOnHome`): "R$ 420 left this week" + "of R$ 650" → `/review`;
+  `no_income` → "Set your monthly income" → `/settings`; `over_committed` → "R$ 0 left this week" + the monthly gap.
+- Settings page: balance cushion (money input → minor units, empty = 0), Sunday review hour (00:00–23:00), show the
+  allowance on Home; validated by the server (`PUT /api/settings`).
+- `npm run check` = `tsc --noEmit && node scripts/check-i18n.ts app components && node --test …` (also
+  `npm run check:i18n`). Login errors: a 401 shows the translated "Wrong password"; other API errors stay English.
+
 ## Contract change log
+- v4.1 — Task 9 amendments above (`CategorySpend` rows with `category_id`, `budgets_over` objects, upkeep_done via
+  `timedTitle`, `UpkeepTemplate.for` + templates filter, label helpers, review `register` opts, review wiring + deep
+  links, nav / allowance-card / ui-language client helpers, check-i18n in `npm run check`).
 - v4 — reviews (week/month/year, weekly allowance, `review_marks`, `review_*` nudges), pets (`people.kind`/`species`),
   i18n (`uiLanguage`, `shared/i18n.ts`, per-module `lib/i18n/*` + `worker/i18n/*`, `useT`, `tr`, `check-i18n`), per-device
   theme (`lib/theme.ts`, `data-theme`), settings `allowanceCushionMinor` / `reviewHour` / `showAllowanceOnHome`,

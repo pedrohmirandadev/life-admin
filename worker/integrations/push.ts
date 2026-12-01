@@ -277,8 +277,20 @@ export function itemUrl(item: AgendaItem): string {
   }
 }
 
-/** Where tapping a nudge notification lands. Upkeep nudges are all about the car (km due, odometer). */
-export const nudgeUrl = (n: Nudge): string => (n.module === 'upkeep' ? '/upkeep?area=car' : '/');
+const REVIEW_NUDGE = /^review:(week|month|year):(\d{4}-\d\d-\d\d|\d{4}-\d\d|\d{4})$/;
+
+/**
+ * Where tapping a nudge notification lands. Upkeep nudges are all about the car (km due, odometer); review nudges
+ * (`review:<period>:<key>`) open that period's review.
+ */
+export function nudgeUrl(n: Nudge): string {
+  if (n.module === 'upkeep') return '/upkeep?area=car';
+  if (n.module === 'review') {
+    const m = REVIEW_NUDGE.exec(n.id);
+    return m ? `/review?period=${m[1]}&key=${m[2]}` : '/review';
+  }
+  return '/';
+}
 
 function whenText(item: AgendaItem, today: string, settings: Settings): string {
   const diff = diffDays(today, item.date);

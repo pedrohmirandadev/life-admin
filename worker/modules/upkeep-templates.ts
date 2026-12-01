@@ -1,9 +1,6 @@
 // Starter templates (Brazil). Applied by the user from a checklist; nothing is created automatically.
 
-import type { HealthKind, UpkeepArea, UpkeepSchedule, UpkeepTemplate as BaseTemplate } from '../../shared/types.ts';
-
-/** Who a template is for. (`for` is not in shared/types yet; see the final report.) */
-export type UpkeepTemplate = BaseTemplate & { for: 'person' | 'pet' };
+import type { HealthKind, UpkeepArea, UpkeepSchedule, UpkeepTemplate } from '../../shared/types.ts';
 
 interface T {
   key: string;

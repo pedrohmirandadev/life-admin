@@ -10,6 +10,7 @@ import { useApp, useT } from '../../components/app-context';
 import { PageHeader, Segmented, useMoney } from '../../components/ui';
 
 const LOCALES = ['pt-BR', 'en-US', 'en-GB', 'es-ES', 'pt-PT'];
+const HOURS = Array.from({ length: 24 }, (_, h) => h);
 
 export default function SettingsPage() {
   const { settings: s, setSettings, toast } = useApp();
@@ -20,6 +21,9 @@ export default function SettingsPage() {
   const [locale, setLocale] = useState(s.locale);
   const [timezone, setTimezone] = useState(s.timezone);
   const [privacy, setPrivacy] = useState(s.privacyMode);
+  const [cushion, setCushion] = useState(s.allowanceCushionMinor ? m.input(s.allowanceCushionMinor) : '');
+  const [reviewHour, setReviewHour] = useState(s.reviewHour);
+  const [showAllowance, setShowAllowance] = useState(s.showAllowanceOnHome);
   const [error, setError] = useState<string | null>(null);
   // The theme lives on this device (localStorage), read after mount so the static HTML never disagrees.
   const [theme, setThemeState] = useState<ThemeChoice>('system');
@@ -44,9 +48,12 @@ export default function SettingsPage() {
     e.preventDefault();
     setError(null);
     try {
+      // parseMoney throws a readable message for bad input; the server checks the rest (cushion ≥ 0, hour 0–23).
       const r = await put<{ settings: Settings }>('/api/settings', {
         monthlyIncomeMinor: income.trim() ? parseMoney(income) : null,
         currency: currency.trim().toUpperCase(), locale, timezone: timezone.trim(), privacyMode: privacy,
+        allowanceCushionMinor: cushion.trim() ? parseMoney(cushion) : 0,
+        reviewHour, showAllowanceOnHome: showAllowance,
       });
       setSettings(r.settings);
       toast(t('common.saved'));
@@ -90,6 +97,23 @@ export default function SettingsPage() {
         <label className="field row">
           <span>{t('shell.settings.privacy')}</span>
           <input type="checkbox" className="check" checked={privacy} onChange={(e) => setPrivacy(e.target.checked)} />
+        </label>
+        <h2 style={{ marginTop: 18 }}>{t('shell.settings.review')}</h2>
+        <label className="field row">
+          <span>{t('shell.settings.show_allowance')}</span>
+          <input type="checkbox" className="check" checked={showAllowance} onChange={(e) => setShowAllowance(e.target.checked)} />
+        </label>
+        <label className="field">
+          <span>{t('shell.settings.cushion')}</span>
+          <input name="cushion" inputMode="decimal" placeholder="0,00" value={cushion} onChange={(e) => setCushion(e.target.value)} />
+          <div className="hint">{t('shell.settings.cushion_hint')}</div>
+        </label>
+        <label className="field">
+          <span>{t('shell.settings.review_hour')}</span>
+          <select value={reviewHour} onChange={(e) => setReviewHour(Number(e.target.value))}>
+            {HOURS.map((h) => <option key={h} value={h}>{`${String(h).padStart(2, '0')}:00`}</option>)}
+          </select>
+          <div className="hint">{t('shell.settings.review_hour_hint')}</div>
         </label>
         {error && <p className="error">{error}</p>}
         <button type="submit" className="full">{t('common.save')}</button>

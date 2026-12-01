@@ -7,28 +7,31 @@ runs free on Cloudflare.
 ## What's in it
 | Area | What you can do |
 |---|---|
-| Home | House fund ring, this month's spending vs budget, lowest balance in the next 30 days, nudges worth a look, upkeep **due soon**, what's coming up. Two columns on a computer. |
+| Home | **What's left to spend this week** (from the weekly allowance), house fund ring, this month's spending vs budget, lowest balance in the next 30 days, nudges worth a look, upkeep **due soon**, what's coming up. Two columns on a computer. |
 | Money | Accounts with balances (Nubank account + card), **Nubank import** (CSV or OFX — any bank's OFX works) with preview, duplicate detection and undo, categories learned from your corrections, **monthly budgets** per category (optional rollover), bills, subscriptions and **salary**, a **30-day forecast**, and **subscription nudges** (new subscription spotted, price went up, renews in 7 days). |
+| Weekly review | Every Sunday (from the hour you choose): a **weekly allowance** that sets bills, subscriptions and goal deposits aside first and splits what's left across the days of the month (unspent money carries to the next week; bill payments are matched once and never count as spending), spending by category, budgets to watch, a forecast warning, goals, the next 7 days and quick tidy-ups (uncategorised purchases, unmatched bills). Plus **Month in review** (on the 1st) and **Year in review** (1 January). Pushes never contain amounts. |
 | House | House fund plan (re-plans every month), **FGTS** balance and projection, **house simulator** (what price you can buy in a given month, SAC vs Price installments, closing costs, 30%-of-income and 20%-down rules), return estimated from the **CDI rate fetched daily from the Banco Central**. |
 | Vault | Passport, IDs, insurance, warranties… Files and numbers are **encrypted on your device** (AES‑256‑GCM) before upload. Expiry + "start renewal" reminders. Auto-locks after 2 min. |
-| Home & Car · Health | Upkeep checklists from templates (AC filter, oil change, IPVA, licensing, dentist, vaccines…): due by date **or km** (whichever comes first), "Done" logs date, cost and odometer and moves the next due. Health items show as a generic title ("Health appointment") in calendar and notifications unless you opt in. |
+| Home & Car · Health | Upkeep checklists from templates (AC filter, oil change, IPVA, licensing, dentist, vaccines…): due by date **or km** (whichever comes first), "Done" logs date, cost and odometer and moves the next due. Health items show as a generic title ("Health appointment") in calendar and notifications unless you opt in. **Pets** (dog, cat, other) have their own vaccines, flea and deworming templates. |
 | Renewals | One list of everything that renews or expires: vault documents, insurance, taxes, plans. Overdue on top. |
 | Watchlist | Films and series to watch (Want · Watching · Watched), searched on **TMDB**, with where each one streams in Brazil (refreshed weekly). Works without a TMDB key by adding titles by name. |
 | Security | **Face ID** passkeys to sign in and to unlock the vault (iOS 18+ for the vault); the app **locks itself** after 5 minutes away (1–60, your choice). Password and vault passphrase always keep working. |
-| Gifts | People, birthdays and dates, quick capture ("Mãe: perfume"), bought → expense recorded once, "already gave this" warning |
+| Gifts | People **and pets**, birthdays and dates, quick capture ("Mãe: perfume"), bought → expense recorded once, "already gave this" warning |
 | Reminders | Your own reminders (one-off or repeating) + a 90-day agenda of everything |
 | Notifications | **Push notifications** on the iPhone (installed app) and computer for bills, renewals, deposits, expiries, birthdays and important nudges. Sent by an hourly job. |
 | Siri & Shortcuts | "Hey Siri, expense" → "45,90 mercado". Also: month summary, new reminder, gift idea, house fund status. Uses a revocable key. |
 | Apple Calendar | Private subscription link: bills, deposit days, expiries, birthdays, "buy gift" dates, reminders |
 
-Looks like a native iPhone app (light and dark); on a computer it gets a Mac-style sidebar.
+Looks like a native iPhone app; **Appearance** is System, Light or Dark per device. **English or Português** (Settings →
+Language): screens, notifications and Apple Calendar titles switch at once; numbers and money follow the number format.
+On a computer it gets a Mac-style sidebar.
 On a Mac, Safari → File → **Add to Dock** installs it as its own window.
 
 ## How it's built
 ```
 app/            Next.js App Router pages (React, TypeScript) — exported as static files
 components/     AppShell (login, tabs, dialogs), shared UI, forms
-lib/            browser code: API client, money parsing, vault encryption, dates
+lib/            browser code: API client, money parsing, vault encryption, dates, i18n dictionaries (lib/i18n), theme
 shared/types.ts types shared by the app and the API
 worker/         Cloudflare Worker (TypeScript): /api, /calendar feed, serves the built app
 migrations/     D1 (SQLite) schema
@@ -49,7 +52,7 @@ bash setup/install.sh     # moves agents/skills into .claude/, CI into .github/,
 ## Day to day
 ```bash
 npm run dev        # app on http://localhost:3000 (hot reload; PORT=3100 npm run dev for another port) + API on :8787, local SQLite
-npm run check      # type-check + all tests
+npm run check      # type-check + no untranslated screen text (check-i18n) + all tests
 npm run preview    # production build served locally on :8787
 ```
 

@@ -226,11 +226,40 @@ test('month review: upkeep done is privacy-safe and birthdays show gifts given',
   }
   const m = (await call('GET', '/api/review/month?month=2025-12')).data;
   const titles = m.upkeep_done.map((u: Json) => u.title).sort();
-  assert.deepEqual(titles, ['Clean gutters', 'Health care']);
+  assert.deepEqual(titles, ['Clean gutters', 'Health exam']); // the generic title of upkeep's timedTitle
   assert.ok(!JSON.stringify(m).includes('HIV'));
   await setSetting(env, 'uiLanguage', 'pt-BR');
   const pt = (await call('GET', '/api/review/month?month=2025-12')).data;
-  assert.ok(pt.upkeep_done.some((u: Json) => u.title === 'Cuidados com a saúde'));
+  assert.ok(pt.upkeep_done.some((u: Json) => u.title === 'Exame de saúde'));
+});
+
+test('upkeepDone uses timedTitle privacy', async () => {
+  const ana = (await call('POST', '/api/people', { name: 'Ana' })).data.person;
+  const thor = (await call('POST', '/api/people', { name: 'Thor', kind: 'pet', species: 'dog' })).data.person;
+  const make = async (b: Record<string, unknown>): Promise<string> => {
+    const r = await call('POST', '/api/upkeep/items', { area: 'health', schedule: 'once', next_due_date: '2025-12-03', ...b });
+    assert.equal(r.status, 201, JSON.stringify(r.data));
+    const d = await call('POST', `/api/upkeep/items/${r.data.item.id}/done`, { done_on: '2025-12-04' });
+    assert.equal(d.status, 200, JSON.stringify(d.data));
+    return r.data.item.id;
+  };
+  await make({ title: 'Psychiatrist', health_kind: 'appointment', person_id: ana.id, show_details: false });
+  await make({ title: 'Dentist', health_kind: 'checkup', person_id: ana.id, show_details: true });
+  await make({ title: 'Deworming', health_kind: 'other', person_id: thor.id, show_details: false });
+  await make({ title: 'V10 vaccine', health_kind: 'vaccine', person_id: thor.id, show_details: true });
+  await make({ title: 'Blood test', health_kind: 'exam', show_details: false });
+
+  const m = (await call('GET', '/api/review/month?month=2025-12')).data;
+  const rows = m.upkeep_done.map((u: Json) => `${u.title}|${u.owner ?? ''}`).sort();
+  assert.deepEqual(rows, ['Dentist — Ana|Ana', 'Health appointment|', 'Health exam|', 'Pet care|', 'Thor: V10 vaccine|Thor']);
+  const text = JSON.stringify(m.upkeep_done);
+  for (const secret of ['Psychiatrist', 'Deworming', 'Blood test']) assert.ok(!text.includes(secret), secret);
+
+  // Same rule, same words as the calendar: Portuguese generic titles.
+  await setSetting(env, 'uiLanguage', 'pt-BR');
+  const pt = (await call('GET', '/api/review/month?month=2025-12')).data.upkeep_done.map((u: Json) => u.title);
+  assert.ok(pt.includes('Cuidados do pet'), pt.join('|'));
+  assert.ok(pt.includes('Consulta de saúde'), pt.join('|'));
 });
 
 // ---------------------------------------------------------------- marks

@@ -6,6 +6,8 @@ import { createD1, applyMigrations, createR2 } from '../scripts/shims.ts';
 import { buildIcs, foldLine, escapeText } from '../worker/integrations/calendar.ts';
 import { createSessionCookie } from '../worker/core/auth.ts';
 import { itemUrl, nudgeUrl } from '../worker/integrations/push.ts';
+import { nudgeProviders } from '../worker/index.ts';
+import { todayIn } from '../worker/core/dates.ts';
 import type { Env } from '../worker/env.ts';
 import type { AgendaItem, Nudge } from '../shared/types.ts';
 
@@ -376,6 +378,74 @@ test('push deep links: upkeep items open the item, upkeep nudges open Car', () =
   const nudge = { id: 'upkeep:km:i1:50000', module: 'upkeep', kind: 'upkeep_km_due', severity: 'warn', title: 't', body: null, push: true, actions: [] } satisfies Nudge;
   assert.equal(nudgeUrl(nudge), '/upkeep?area=car');
   assert.equal(nudgeUrl({ ...nudge, module: 'finance', kind: 'price_increase' }), '/');
+});
+
+test('review push deep link', () => {
+  const n = { id: 'review:week:2026-11-23', module: 'review', kind: 'review_week', severity: 'info', title: 't', body: null, push: true, actions: [] } satisfies Nudge;
+  assert.equal(nudgeUrl(n), '/review?period=week&key=2026-11-23');
+  assert.equal(nudgeUrl({ ...n, id: 'review:month:2026-11', kind: 'review_month' }), '/review?period=month&key=2026-11');
+  assert.equal(nudgeUrl({ ...n, id: 'review:year:2026', kind: 'review_year' }), '/review?period=year&key=2026');
+  // Anything malformed lands on the review page itself, never on an odd URL.
+  assert.equal(nudgeUrl({ ...n, id: 'review:decade:x&y' }), '/review');
+  assert.equal(nudgeUrl({ ...n, id: 'review:week:2026-11-23&evil=1' }), '/review');
+  // The review nudges are wired into Home and the hourly push job.
+  assert.ok(nudgeProviders.some((p) => p.module === 'review'));
+});
+
+test('allowance endpoint behind the lock', async () => {
+  const saved = cookie;
+  const url = new URL(ORIGIN);
+  const cfg = env as Env & { APP_PASSWORD: string; SESSION_SECRET: string };
+  const routes: [string, string][] = [
+    ['GET', '/api/review/allowance'], ['GET', '/api/review/week'], ['GET', '/api/review/month?month=2026-11'],
+    ['GET', '/api/review/year?year=2025'], ['POST', '/api/review/week/2026-11-23/done'], ['DELETE', '/api/review/week/2026-11-23/done'],
+  ];
+  try {
+    // Unlocked session: the Home card's data.
+    const ok = await call('GET', '/api/review/allowance');
+    assert.equal(ok.status, 200, JSON.stringify(ok.data));
+    assert.ok(['ok', 'no_income', 'over_committed'].includes(ok.data.allowance.status));
+    assert.match(ok.data.allowance.week_start, /^\d{4}-\d\d-\d\d$/);
+
+    cookie = '';
+    for (const [m, p] of routes) assert.equal((await call(m, p)).status, 401, `${m} ${p} without a session`);
+
+    cookie = (await createSessionCookie(cfg, url, Date.now() - 360_000)).split(';')[0]!; // idle 6 min > default 5
+    for (const [m, p] of routes) {
+      const r = await call(m, p);
+      assert.equal(r.status, 401, `${m} ${p} while locked`);
+      assert.equal(r.data.locked, true);
+    }
+
+    // A Siri key opens /api/siri/* only, never the review.
+    cookie = saved;
+    const key = (await call('POST', '/api/shortcuts/tokens', { name: 'review test' })).data.token as string;
+    cookie = '';
+    const bearer = await call('GET', '/api/review/allowance', undefined, { headers: { authorization: `Bearer ${key}` } });
+    assert.equal(bearer.status, 401);
+  } finally {
+    cookie = saved;
+  }
+});
+
+test('nudge titles follow uiLanguage', async () => {
+  const today = todayIn('America/Sao_Paulo');
+  assert.equal((await call('PUT', '/api/budgets/cat_travel', { limit_minor: 10_000 })).status, 200);
+  assert.equal((await call('POST', '/api/transactions', { date: today, amount_minor: -50_000, category_id: 'cat_travel', payee: 'Azul' })).status, 201);
+  try {
+    const en = (await call('GET', '/api/nudges')).data.nudges as Nudge[];
+    assert.ok(en.some((n) => n.title === 'Travel is over budget'), en.map((n) => n.title).join(' | '));
+
+    assert.equal((await call('PUT', '/api/settings', { uiLanguage: 'pt-BR' })).status, 200);
+    const pt = (await call('GET', '/api/nudges')).data.nudges as Nudge[];
+    assert.ok(pt.some((n) => n.title === 'Viagens estourou o orçamento'), pt.map((n) => n.title).join(' | '));
+    assert.ok(!pt.some((n) => /over budget/.test(n.title)));
+    // Same ids in both languages: switching language never re-sends a push or revives a dismissed nudge.
+    assert.deepEqual(pt.map((n) => n.id).sort(), en.map((n) => n.id).sort());
+  } finally {
+    assert.equal((await call('PUT', '/api/settings', { uiLanguage: 'en' })).status, 200);
+    await call('DELETE', '/api/budgets/cat_travel');
+  }
 });
 
 test('ics helpers: escaping, folding, all-day DTEND is the next day', () => {

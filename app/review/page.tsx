@@ -5,23 +5,18 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { del, get, post, put } from '../../lib/api';
 import { fmtDate, fmtMonth, relDay } from '../../lib/format';
-import type { Allowance, Category, MonthReview, Transaction, WeekReview, YearReview } from '../../shared/types';
-
-// v4 contract change: category rows carry category_id (the architect updates shared/types.ts at integration).
-type CatSpend = { category_id: string; category: string; spent_minor: number };
-type WeekData = Omit<WeekReview, 'by_category'> & { by_category: CatSpend[] };
-type MonthData = Omit<MonthReview, 'top_categories' | 'budgets_over'> & { top_categories: CatSpend[]; budgets_over: { category_id: string; category: string }[] };
-type YearData = Omit<YearReview, 'top_categories'> & { top_categories: CatSpend[] };
-
-/** Built-in categories are stored in English; translate by id, fall back to the stored name. */
-function useCatName(): (id: string, name: string) => string {
-  const t = useT();
-  return (id, name) => { const k = `money.cat.${id}`; const s = t(k); return s === k ? name : s; };
-}
+import type { Allowance, Category, CategorySpend, MonthReview, Transaction, WeekReview, YearReview } from '../../shared/types';
+import { catLabel } from '../../lib/i18n/money';
 import { useApp, useT, type TFunction } from '../../components/app-context';
 import { str } from '../../components/FormDialog';
 import { Bar, Chip, Columns, Empty, ErrorCard, Group, Loading, MODULE_ICON, PageHeader, Row, Section, Segmented, useLoad, useMoney } from '../../components/ui';
 import { isDateKey, isMonthKey, isYearKey, mondayOf, shiftDays, shiftMonth } from './dates';
+
+/** Built-in categories are stored in English; translate by id (catLabel), fall back to the stored name. */
+function useCatName(): (id: string, name: string) => string {
+  const t = useT();
+  return (id, name) => catLabel(t, id, name);
+}
 
 type Period = 'week' | 'month' | 'year';
 type Money = ReturnType<typeof useMoney>;
@@ -155,7 +150,7 @@ function Warnings({ w }: { w: WeekReview['warning'] }) {
   return <Group>{rows}</Group>;
 }
 
-function Tidy({ w, categories, reload }: { w: WeekData; categories: Category[]; reload: () => void }) {
+function Tidy({ w, categories, reload }: { w: WeekReview; categories: Category[]; reload: () => void }) {
   const t = useT();
   const cat = useCatName();
   const m = useMoney();
@@ -193,7 +188,7 @@ function WeekView({ start, onGo }: { start: string | null; onGo: (key: string) =
   const { today } = useApp();
   const { data, error, reload } = useLoad(async () => {
     const [week, cats] = await Promise.all([
-      get<WeekData>(`/api/review/week${start ? `?start=${start}` : ''}`),
+      get<WeekReview>(`/api/review/week${start ? `?start=${start}` : ''}`),
       get<{ categories: Category[] }>('/api/categories'),
     ]);
     return { week, categories: cats.categories };
@@ -281,7 +276,7 @@ function WeekView({ start, onGo }: { start: string | null; onGo: (key: string) =
 // ---------------------------------------------------------------- month
 const AREA_KEY = { home: 'review.area.home', car: 'review.area.car', health: 'review.area.health', other: 'review.area.other' } as const;
 
-function TopCategories({ rows }: { rows: CatSpend[] }) {
+function TopCategories({ rows }: { rows: CategorySpend[] }) {
   const t = useT();
   const cat = useCatName();
   const m = useMoney();
@@ -303,7 +298,7 @@ function MonthView({ month, onGo }: { month: string | null; onGo: (key: string) 
   const cat = useCatName();
   const m = useMoney();
   const { today } = useApp();
-  const { data, error, reload } = useLoad(() => get<MonthData>(`/api/review/month${month ? `?month=${month}` : ''}`), [month]);
+  const { data, error, reload } = useLoad(() => get<MonthReview>(`/api/review/month${month ? `?month=${month}` : ''}`), [month]);
   if (error) return <ErrorCard error={error} retry={reload} />;
   if (!data) return <Loading />;
   const r = data;
@@ -347,7 +342,7 @@ function MonthView({ month, onGo }: { month: string | null; onGo: (key: string) 
           <Group>
             {r.upkeep_done.length ? r.upkeep_done.map((u, i) => (
               <Row key={`${u.done_on}:${i}`} icon="wrench" color="var(--teal)" title={u.title}
-                sub={`${u.owner ? `${u.owner} · ` : ''}${t(AREA_KEY[u.area])}`} value={fmtDate(u.done_on, { day: 'numeric', month: 'short' })} />
+                sub={t(AREA_KEY[u.area])} value={fmtDate(u.done_on, { day: 'numeric', month: 'short' })} />
             )) : <Empty>{t('review.upkeep.none')}</Empty>}
           </Group>
 
@@ -382,7 +377,7 @@ function YearView({ year, onGo }: { year: string | null; onGo: (key: string) => 
   const t = useT();
   const m = useMoney();
   const { today } = useApp();
-  const { data, error, reload } = useLoad(() => get<YearData>(`/api/review/year${year ? `?year=${year}` : ''}`), [year]);
+  const { data, error, reload } = useLoad(() => get<YearReview>(`/api/review/year${year ? `?year=${year}` : ''}`), [year]);
   if (error) return <ErrorCard error={error} retry={reload} />;
   if (!data) return <Loading />;
   const r = data;

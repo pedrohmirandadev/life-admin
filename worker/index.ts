@@ -21,6 +21,7 @@ import * as gifts from './modules/gifts.ts';
 import * as house from './modules/house.ts';
 import * as upkeep from './modules/upkeep.ts';
 import * as watchlist from './modules/watchlist.ts';
+import * as review from './modules/review.ts';
 import * as calendar from './integrations/calendar.ts';
 import * as bcb from './integrations/bcb.ts';
 import * as push from './integrations/push.ts';
@@ -35,7 +36,7 @@ export const providers: TimedItemProvider[] = [
 ];
 
 /** Every module that has nudges. They show on Home and, when push-worthy, as notifications. */
-export const nudgeProviders: NudgeProvider[] = [finance.nudgeProvider, house.nudgeProvider, upkeep.nudgeProvider];
+export const nudgeProviders: NudgeProvider[] = [finance.nudgeProvider, house.nudgeProvider, upkeep.nudgeProvider, review.nudgeProvider];
 
 export const LOCALES = ['pt-BR', 'en-US', 'en-GB', 'es-ES', 'pt-PT'] as const;
 export const UI_LANGUAGES = ['en', 'pt-BR'] as const satisfies readonly Settings['uiLanguage'][];
@@ -106,6 +107,8 @@ function buildRouter(): Router {
   upkeep.register(r, providers);
   watchlist.register(r);
   passkeys.register(r);
+  // Behind the unlocked cookie session like every route above (handleApi); bearer keys only open /api/siri/*.
+  review.register(r, providers);
 
   // Run the hourly jobs now (handy in local dev, where there is no Cron Trigger).
   r.post('/api/system/run-jobs', async ({ env }) => json(await runScheduled(env)));
