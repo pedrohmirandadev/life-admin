@@ -11,7 +11,7 @@ import type { Nudge, Settings } from '../shared/types.ts';
 
 const ORIGIN = 'https://life.example.workers.dev';
 const PUSH_URL = 'https://push.example.net/send/abc123';
-const settings: Settings = { currency: 'BRL', locale: 'pt-BR', timezone: 'America/Sao_Paulo', privacyMode: false, lockAfterMinutes: 5 };
+const settings: Settings = { currency: 'BRL', locale: 'pt-BR', timezone: 'America/Sao_Paulo', privacyMode: false, lockAfterMinutes: 5, uiLanguage: 'en' as const, allowanceCushionMinor: 0, reviewHour: 18, showAllowanceOnHome: true };
 
 // ---- independent RFC 8291 receiver (node:crypto, manual HKDF) -------------------------------
 const hmac = (key: Buffer, data: Buffer): Buffer => createHmac('sha256', key).update(data).digest();

@@ -151,3 +151,25 @@ test('short idle limits refresh often enough: limit 1 min, activity at 0 and 29 
   assert.equal(await refreshSessionCookie(withCookie(first), AUTH_ENV, AUTH_URL, 60, t0 + 29_999), null);
   assert.ok(await refreshSessionCookie(withCookie(first), AUTH_ENV, AUTH_URL, 60, t0 + 30_000));
 });
+
+test('theme script tolerates storage errors', async () => {
+  const { THEME_SCRIPT, THEME_KEY } = await import('../lib/theme.ts');
+  const run = (storage: unknown): { dataset: Record<string, string> } => {
+    const documentElement = { dataset: {} as Record<string, string> };
+    new Function('localStorage', 'document', THEME_SCRIPT)(storage, { documentElement });
+    return documentElement;
+  };
+  // Private mode / blocked storage: no throw, no data-theme → the page follows the system theme.
+  const throwing = { getItem: () => { throw new Error('SecurityError'); } };
+  assert.doesNotThrow(() => run(throwing));
+  assert.equal(run(throwing).dataset.theme, undefined);
+  // Storage missing altogether (accessing it throws a ReferenceError-like failure).
+  assert.equal(run(undefined).dataset.theme, undefined);
+  // Stored choices.
+  const stored = (v: string | null) => ({ getItem: (k: string) => (k === THEME_KEY ? v : null) });
+  assert.equal(THEME_KEY, 'la:theme');
+  assert.equal(run(stored('dark')).dataset.theme, 'dark');
+  assert.equal(run(stored('light')).dataset.theme, 'light');
+  assert.equal(run(stored('system')).dataset.theme, undefined);
+  assert.equal(run(stored('<script>')).dataset.theme, undefined);
+});

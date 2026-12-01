@@ -57,7 +57,8 @@ export async function budgetStatuses(env: Env, settings: Settings, month: string
 // ---------------------------------------------------------------- forecast
 interface RecentTx { date: string; amount_minor: number; payee: string | null }
 
-const billPattern = (b: Pick<Bill, 'match_pattern' | 'payee'>): string => b.match_pattern || normalizePayee(b.payee);
+/** The words a bill's payment shows on statements (v4: exported for the review module; logic unchanged). */
+export const billPattern = (b: Pick<Bill, 'match_pattern' | 'payee'>): string => b.match_pattern || normalizePayee(b.payee);
 
 /** Was this occurrence already paid/received (a matching transaction around its due date)? */
 function alreadyMatched(b: Bill, date: string, txs: RecentTx[]): boolean {

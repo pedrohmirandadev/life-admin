@@ -38,6 +38,7 @@ export const providers: TimedItemProvider[] = [
 export const nudgeProviders: NudgeProvider[] = [finance.nudgeProvider, house.nudgeProvider, upkeep.nudgeProvider];
 
 export const LOCALES = ['pt-BR', 'en-US', 'en-GB', 'es-ES', 'pt-PT'] as const;
+export const UI_LANGUAGES = ['en', 'pt-BR'] as const satisfies readonly Settings['uiLanguage'][];
 
 function buildRouter(): Router {
   const r = new Router();
@@ -45,30 +46,50 @@ function buildRouter(): Router {
   r.get('/api/settings', async ({ settings }) => json({ settings }));
   r.put('/api/settings', async ({ request, env }) => {
     const b = await readJson(request);
+    // Validate everything first, then write: one bad field rejects the whole request and saves nothing.
+    const updates: [keyof Settings, unknown][] = [];
     if ('currency' in b) {
       const c = str(b, 'currency', { max: 3 });
       if (!CURRENCY_RE.test(c)) throw badRequest('currency must be an ISO 4217 code like BRL');
-      await setSetting(env, 'currency', c);
+      updates.push(['currency', c]);
     }
     if ('locale' in b) {
       const l = str(b, 'locale', { max: 10 });
       if (!(LOCALES as readonly string[]).includes(l)) throw badRequest(`locale must be one of ${LOCALES.join(', ')}`);
-      await setSetting(env, 'locale', l);
+      updates.push(['locale', l]);
     }
     if ('timezone' in b) {
       const tz = str(b, 'timezone', { max: 64 });
       if (!isValidTimeZone(tz)) throw badRequest('timezone must be an IANA zone like America/Sao_Paulo');
-      await setSetting(env, 'timezone', tz);
+      updates.push(['timezone', tz]);
     }
-    if ('privacyMode' in b) await setSetting(env, 'privacyMode', bool(b, 'privacyMode'));
+    if ('privacyMode' in b) updates.push(['privacyMode', bool(b, 'privacyMode')]);
     if ('monthlyIncomeMinor' in b) {
       const v = b.monthlyIncomeMinor;
       if (v !== null && (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 0)) {
         throw badRequest('monthlyIncomeMinor must be a whole number of minor units');
       }
-      await setSetting(env, 'monthlyIncomeMinor', v);
+      updates.push(['monthlyIncomeMinor', v]);
     }
-    if ('lockAfterMinutes' in b) await setSetting(env, 'lockAfterMinutes', int(b, 'lockAfterMinutes', { min: 1, max: 60 }));
+    if ('lockAfterMinutes' in b) updates.push(['lockAfterMinutes', int(b, 'lockAfterMinutes', { min: 1, max: 60 })]);
+    // v4
+    if ('uiLanguage' in b) {
+      if (!(UI_LANGUAGES as readonly unknown[]).includes(b.uiLanguage)) throw badRequest(`uiLanguage must be one of ${UI_LANGUAGES.join(', ')}`);
+      updates.push(['uiLanguage', b.uiLanguage]);
+    }
+    if ('allowanceCushionMinor' in b) {
+      const v = b.allowanceCushionMinor;
+      if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 0) {
+        throw badRequest('allowanceCushionMinor must be a whole number of minor units (0 or more)');
+      }
+      updates.push(['allowanceCushionMinor', v]);
+    }
+    if ('reviewHour' in b) updates.push(['reviewHour', int(b, 'reviewHour', { min: 0, max: 23 })]);
+    if ('showAllowanceOnHome' in b) {
+      if (typeof b.showAllowanceOnHome !== 'boolean') throw badRequest('showAllowanceOnHome must be true or false');
+      updates.push(['showAllowanceOnHome', b.showAllowanceOnHome]);
+    }
+    for (const [k, v] of updates) await setSetting(env, k, v);
     return json({ settings: await getSettings(env) });
   });
 

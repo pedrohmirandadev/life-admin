@@ -1,0 +1,41 @@
+// App shell, Home, More and Settings words (architect-owned). Keys start with "shell.".
+
+export const en = {
+  'shell.settings.title': 'Settings',
+  'shell.settings.appearance': 'Appearance',
+  'shell.settings.theme_system': 'System',
+  'shell.settings.theme_light': 'Light',
+  'shell.settings.theme_dark': 'Dark',
+  'shell.settings.appearance_hint': 'Applies to this device only.',
+  'shell.settings.language': 'Language',
+  'shell.settings.lang_en': 'English',
+  'shell.settings.lang_pt': 'Português',
+  'shell.settings.language_hint': 'Also used for notifications and Apple Calendar titles.',
+  'shell.settings.income': 'Monthly income after tax',
+  'shell.settings.income_hint': 'Used to show what share of your income a goal needs. Stays in your database.',
+  'shell.settings.currency': 'Currency (ISO code)',
+  'shell.settings.number_format': 'Number format',
+  'shell.settings.timezone': 'Time zone',
+  'shell.settings.privacy': 'Privacy mode: keep amounts out of Calendar and notifications',
+  'shell.settings.footer': 'Life Admin · your data lives in your own Cloudflare account.',
+} as const;
+
+export const pt: Record<keyof typeof en, string> = {
+  'shell.settings.title': 'Ajustes',
+  'shell.settings.appearance': 'Aparência',
+  'shell.settings.theme_system': 'Sistema',
+  'shell.settings.theme_light': 'Claro',
+  'shell.settings.theme_dark': 'Escuro',
+  'shell.settings.appearance_hint': 'Vale só para este aparelho.',
+  'shell.settings.language': 'Idioma',
+  'shell.settings.lang_en': 'English',
+  'shell.settings.lang_pt': 'Português',
+  'shell.settings.language_hint': 'Também vale para as notificações e os títulos no Calendário da Apple.',
+  'shell.settings.income': 'Renda mensal líquida',
+  'shell.settings.income_hint': 'Serve para mostrar quanto da sua renda cada meta exige. Fica guardada no seu banco de dados.',
+  'shell.settings.currency': 'Moeda (código ISO)',
+  'shell.settings.number_format': 'Formato dos números',
+  'shell.settings.timezone': 'Fuso horário',
+  'shell.settings.privacy': 'Modo privacidade: não mostrar valores no Calendário nem nas notificações',
+  'shell.settings.footer': 'Life Admin · seus dados ficam na sua própria conta da Cloudflare.',
+};

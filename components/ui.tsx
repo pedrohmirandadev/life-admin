@@ -272,6 +272,7 @@ const NUDGE_ICON: Record<Nudge['kind'], IconName> = {
   budget_near: 'chart', budget_over: 'chart', low_balance: 'trend', stale_balance: 'money',
   fgts_update: 'house', goal_behind: 'piggy', other: 'sparkle',
   upkeep_km_due: 'wrench', upkeep_odometer: 'wrench',
+  review_week: 'check', review_month: 'chart', review_year: 'sparkle',
 };
 const SEVERITY_COLOR: Record<Nudge['severity'], string> = { info: 'var(--blue)', warn: 'var(--orange)', bad: 'var(--red)' };
 

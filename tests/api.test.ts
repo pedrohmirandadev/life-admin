@@ -122,6 +122,55 @@ test('settings: lockAfterMinutes 0 and 61 rejected, 10 accepted', async () => {
   assert.equal((await call('PUT', '/api/settings', { lockAfterMinutes: 5 })).status, 200);
 });
 
+test('settings v4 validation', async () => {
+  const s0 = (await call('GET', '/api/settings')).data.settings;
+  assert.equal(s0.uiLanguage, 'en');
+  assert.equal(s0.allowanceCushionMinor, 0);
+  assert.equal(s0.reviewHour, 18);
+  assert.equal(s0.showAllowanceOnHome, true);
+  const bad: object[] = [
+    { uiLanguage: 'fr' }, { uiLanguage: 'pt' }, { uiLanguage: null },
+    { reviewHour: 24 }, { reviewHour: -1 }, { reviewHour: 1.5 }, { reviewHour: '18' },
+    { allowanceCushionMinor: -1 }, { allowanceCushionMinor: 10.5 }, { allowanceCushionMinor: '100' },
+    { showAllowanceOnHome: 'yes' }, { showAllowanceOnHome: 1 },
+    // One bad field rejects the whole request: nothing is saved.
+    { uiLanguage: 'pt-BR', reviewHour: 24 },
+  ];
+  for (const b of bad) assert.equal((await call('PUT', '/api/settings', b)).status, 400, `${JSON.stringify(b)} must be rejected`);
+  assert.equal((await call('GET', '/api/settings')).data.settings.uiLanguage, 'en', 'a rejected request saves nothing');
+
+  const ok = await call('PUT', '/api/settings', { uiLanguage: 'pt-BR', reviewHour: 0, allowanceCushionMinor: 50000, showAllowanceOnHome: false });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.data.settings.uiLanguage, 'pt-BR');
+  assert.equal(ok.data.settings.reviewHour, 0);
+  assert.equal(ok.data.settings.allowanceCushionMinor, 50000);
+  assert.equal(ok.data.settings.showAllowanceOnHome, false);
+  assert.equal((await call('PUT', '/api/settings', { reviewHour: 23 })).data.settings.reviewHour, 23);
+  const back = await call('PUT', '/api/settings', { uiLanguage: 'en', reviewHour: 18, allowanceCushionMinor: 0, showAllowanceOnHome: true });
+  assert.equal(back.status, 200);
+  assert.equal(back.data.settings.uiLanguage, 'en');
+});
+
+test('people kind and species round-trip after migration', async () => {
+  const now = new Date().toISOString();
+  await env.DB.prepare('INSERT INTO people (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)').bind('mig-person', 'Ana', now, now).run();
+  await env.DB.prepare('INSERT INTO people (id, name, kind, species, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .bind('mig-pet', 'Thor', 'pet', 'dog', now, now).run();
+  const rows = (await env.DB.prepare("SELECT id, kind, species FROM people WHERE id IN ('mig-person', 'mig-pet') ORDER BY id").all()).results ?? [];
+  assert.deepEqual(rows.map((r) => ({ ...r })), [
+    { id: 'mig-person', kind: 'person', species: null },
+    { id: 'mig-pet', kind: 'pet', species: 'dog' },
+  ]);
+  await assert.rejects(env.DB.prepare('INSERT INTO people (id, name, kind, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+    .bind('mig-bad', 'X', 'cat', now, now).run(), /CHECK/i);
+  // review_marks: one mark per (period, key); period is checked.
+  await env.DB.prepare('INSERT INTO review_marks (period, key, reviewed_at) VALUES (?, ?, ?)').bind('week', '2026-11-23', now).run();
+  await assert.rejects(env.DB.prepare('INSERT INTO review_marks (period, key, reviewed_at) VALUES (?, ?, ?)').bind('week', '2026-11-23', now).run());
+  await assert.rejects(env.DB.prepare('INSERT INTO review_marks (period, key, reviewed_at) VALUES (?, ?, ?)').bind('day', 'x', now).run(), /CHECK/i);
+  await env.DB.prepare("DELETE FROM review_marks").run();
+  await env.DB.prepare("DELETE FROM people WHERE id IN ('mig-person', 'mig-pet')").run();
+});
+
 test('goals: house fund plan matches the spreadsheet and re-plans after deposits', async () => {
   const created = await call('POST', '/api/goals', {
     name: 'House fund', target_minor: 10_000_000, start_minor: 5_500_000,

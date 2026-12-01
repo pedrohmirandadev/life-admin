@@ -1,4 +1,4 @@
-# Contracts — Status: frozen v3 (v1 below, v2 and v3 additions at the end)
+# Contracts — Status: frozen v4 (v1 below, v2, v3 and v4 additions at the end)
 
 Stack-agnostic. The architect translates these into real types for the chosen stack.
 Types: `ID` = string (UUID/ULID) · `Date` = local calendar date `YYYY-MM-DD` ·
@@ -491,3 +491,187 @@ Consumes Task 7 and `createSessionCookie` (Core v3). Produces:
 - v3 — upkeep (hubs, renewals view, `upkeep` module, `upkeep_due`/`renewal_due` TimedItems, `upkeep_km_due`/
   `upkeep_odometer` nudges), watchlist (TMDB, `TMDB_API_KEY` secret), passkeys + PRF vault unlock, idle-lock sessions
   (`v2` cookie, `Settings.lockAfterMinutes` default 5, `/api/session` → `{authenticated, locked}`).
+
+---
+
+# v4 — Status: frozen v4 (2026-12-01)
+
+New features: the Sunday **weekly review** with a goal-first **weekly allowance**, **Month / Year in review**, **pets**
+(people with `kind = 'pet'`) in Gifts and the Health hub, a **Português** UI option and a per-device
+**System / Light / Dark** appearance. Spec: `docs/superpowers/specs/2026-11-30-reviews-allowance-pets-design.md`.
+Plan (tasks referenced below): `docs/superpowers/plans/2026-12-01-reviews-allowance-pets-i18n.md`.
+Source of truth for API shapes: `shared/types.ts` (v4 section). Builders never edit it; ask the architect.
+Migration: `0010_v4.sql` (architect; the only v4 migration). Batch A: Tasks 1–4 · batch B: Tasks 5–8 · Task 9 integrates.
+
+Global rules for v4: money = integer minor units + ISO currency, never floats (the allowance uses integer floor
+division per month); timezone from `settings.timezone`, number format from `settings.locale`, **UI words from
+`settings.uiLanguage`** (`'en' | 'pt-BR'`, default `'en'`); zero runtime deps in `worker/`; `.ts` imports in
+worker/lib/tests/scripts; erasable TS only; no `dangerouslySetInnerHTML` for user data; `useSearchParams` inside
+`<Suspense>`. Week = Monday–Sunday local; a week belongs to the month of its Monday; carry resets each month. Review
+push texts contain **no amounts**. Health real titles stay generic unless `show_details = 1`; pet items default to
+`show_details = 1` and use "Pet care" / "Cuidados do pet" when it's off. **No change to the `upkeep_items.health_kind`
+CHECK** (pet treatments use `'other'`). Every translated screen passes `node scripts/check-i18n.ts <paths>`; Portuguese
+is natural Brazilian Portuguese, not literal. API validation errors and Siri replies stay English (non-goal).
+`npm run check` and `npx next build` pass at the end of every task.
+
+## Core v4 (architect, Task 0) — implemented
+`shared/types.ts`:
+```ts
+export type UiLanguage = 'en' | 'pt-BR';
+// Settings += uiLanguage: UiLanguage; allowanceCushionMinor: Minor; reviewHour: number; showAllowanceOnHome: boolean;
+//   DEFAULT_SETTINGS: 'en', 0, 18, true
+// Person += kind: 'person' | 'pet'; species: string | null;
+// NudgeKind += 'review_week' | 'review_month' | 'review_year';
+export interface AllowanceLine { label_key: string; label_vars?: Record<string, string>; amount_minor: Minor }
+export interface Allowance { week_start: ISODate; week_end: ISODate; month: MonthKey; income_minor: Minor | null; committed: AllowanceLine[]; free_month_minor: Minor | null; base_minor: Minor | null; carry_minor: Minor; available_minor: Minor | null; spent_minor: Minor; left_minor: Minor | null; status: 'ok' | 'no_income' | 'over_committed'; gap_minor: Minor }
+export interface ForecastWarning { tight_date: ISODate | null; tight_balance_minor: Minor | null; import_age_days: number | null; stale_accounts: string[] }
+export interface WeekReview { start: ISODate; end: ISODate; result: Allowance; next: Allowance; by_category: { category: string; spent_minor: Minor }[]; budgets: BudgetStatus[]; warning: ForecastWarning; goals: { id: string; name: string; progress: number; status: GoalPlan['status']; deposit_this_month_minor: Minor }[]; next7: (AgendaItem & { no_gift_idea?: boolean })[]; tidy: { uncategorised: Transaction[]; uncategorised_count: number; unmatched_bills: { id: string; payee: string; due: ISODate }[] }; watched: { id: string; title: string }[]; reviewed_at: string | null }
+export interface MonthReview { month: MonthKey; spent_minor: Minor; income_minor: Minor; saved_minor: Minor; top_categories: { category: string; spent_minor: Minor }[]; weeks_within: number; weeks_total: number; budgets_over: string[]; goals: { id: string; name: string; progress: number; status: GoalPlan['status'] }[]; upkeep_done: { title: string; area: UpkeepArea; owner: string | null; done_on: ISODate }[]; watched: { id: string; title: string; rating: number | null }[]; birthdays: { person: string; date: ISODate; gift_given: boolean }[]; reviewed_at: string | null }
+export interface YearReview { year: string; spent_minor: Minor; income_minor: Minor; saved_minor: Minor; months: { month: MonthKey; spent_minor: Minor; saved_minor: Minor }[]; best_month: MonthKey | null; house_fund: GoalPlanRow[] | null; top_films: { id: string; title: string; rating: number }[]; upkeep_by_area: Record<UpkeepArea, number>; top_categories: { category: string; spent_minor: Minor }[]; reviewed_at: string | null }
+```
+Migration `migrations/0010_v4.sql`:
+- `ALTER TABLE people ADD COLUMN kind TEXT NOT NULL DEFAULT 'person' CHECK (kind IN ('person','pet'))`;
+  `ALTER TABLE people ADD COLUMN species TEXT`.
+- `CREATE TABLE review_marks (period TEXT NOT NULL CHECK (period IN ('week','month','year')), key TEXT NOT NULL,
+  reviewed_at TEXT NOT NULL, PRIMARY KEY (period, key))` — key: week = Monday `YYYY-MM-DD`, month `YYYY-MM`, year `YYYY`.
+
+Settings (`PUT /api/settings`, `worker/index.ts`): `uiLanguage` ∈ {`en`, `pt-BR`}; `allowanceCushionMinor` an integer
+≥ 0; `reviewHour` an integer 0–23; `showAllowanceOnHome` a boolean; otherwise 400. The whole body is validated before
+anything is written (one bad field → 400 and nothing saved). `worker/index.ts` exports `UI_LANGUAGES`.
+
+`worker/modules/finance-insights.ts`: `billPattern(b: Pick<Bill, 'match_pattern' | 'payee'>): string` is now
+**exported** (and `hasWords(norm, pattern)` already was) for `review-match.ts`. Export only, no logic change; the
+finance-builder keeps owning the file. (The spec placed `matchBillPayments` in finance-insights; the plan moved it to
+`worker/modules/review-match.ts`, owned by the review-builder — the plan wins.)
+
+### i18n (architect infrastructure; builders fill their own dictionary files)
+- `shared/i18n.ts` (the one rule, used by both sides): `type Dict = Readonly<Record<string, string>>`,
+  `type TVars = Record<string, string | number>`, `normalizeLanguage(v: unknown): UiLanguage` (anything but `'pt-BR'`
+  → `'en'`), `pluralForm(count): 'one' | 'other'` (±1 → one, everything else incl. 0 → other),
+  `interpolate(text, vars?)` (`{name}`; unknown placeholders stay visible), and
+  `translateFrom(en, pt, lang, key, vars?)`: with a numeric `vars.count` it tries `key_one` / `key_other` before `key`;
+  a missing pt key falls back to en; a missing key returns the key.
+- Client: `lib/i18n/<module>.ts`, each `export const en = {...} as const; export const pt: Record<keyof typeof en,
+  string> = {...}`; every key starts with `<file name>.` (enforced by `tests/i18n.test.ts`, so merged keys never
+  collide) and pt uses the same `{placeholders}`. Files: `common` + `shell` (architect), `review`, `upkeep`, `gifts`,
+  `money` (money + house), `vault` (vault + security), `watchlist`, `reminders` (reminders + notifications), `calendar`
+  (calendar + shortcuts). `lib/i18n/index.ts`: `type Dict = Record<string, string>`, merged `EN` / `PT`, and
+  `translate(lang: UiLanguage, key: string, vars?: Record<string, string | number>): string`.
+- `components/app-context.tsx`: `type TFunction = (key: string, vars?: Record<string, string | number>) => string`;
+  `useT(): TFunction` reads `settings.uiLanguage` (English outside the shell, e.g. the login screen). Changing the
+  language re-renders at once, no reload.
+- Server: `worker/i18n/<module>.ts` with the same shape (files `common` (architect), `review`, `upkeep`, `gifts`,
+  `finance` (finance + goals + house), `vault`, `reminders` (reminders + push), `calendar`), merged by
+  `worker/core/i18n.ts`: `tr(settings: Pick<Settings, 'uiLanguage'>, key: string, vars?): string`, same rules.
+- `lib/format.ts`: date words follow the UI language — `setDateLanguage(lang)` (called by the app shell whenever
+  settings change), `dateLanguage()`, `dateLocale(lang?)` (`'pt-BR'` or `'en-GB'`); `fmtDate(iso, opts?, lang?)`,
+  `fmtMonth(key, long?, lang?)`, `relDay(iso, today, lang?)` take an optional `lang` (default = the shell's language,
+  English until set), so existing callers keep working. `relDay` uses `common.today` / `common.tomorrow`.
+- `scripts/check-i18n.ts <files or dirs...>` (TypeScript compiler API, dev-only): exits 1 listing `file:line` for JSX
+  text nodes matching `/[A-Za-z]{2,}/`, `{'literal'}` children, and `title | label | placeholder | aria-label` string
+  literals with letters (`="..."` or `={'...'}`). Allowlist `scripts/i18n-allow.txt` (brand names; architect-owned). A
+  line containing `i18n-ignore` (or after a line with `i18n-ignore-next-line`) is skipped — only for wording that must
+  stay verbatim (TMDB / JustWatch attribution). Exported for tests: `checkSource(file, source, allow): Finding[]`,
+  `checkPaths(paths, allow?)`, `loadAllowList(path?)`. Not part of `npm run check` until Task 9.
+
+### Theme (per device)
+- `lib/theme.ts`: `type ThemeChoice = 'system' | 'light' | 'dark'`, `THEME_KEY = 'la:theme'`, `THEME_COLORS`,
+  `THEME_SCRIPT` (inline, pre-paint: `try { var t = localStorage.getItem('la:theme'); if (t === 'light' || t ===
+  'dark') document.documentElement.dataset.theme = t } catch (e) {}`), `getTheme(): ThemeChoice` and
+  `setTheme(t: ThemeChoice)` (try/catch; `'system'` removes the key), `applyTheme(t)`, `syncThemeColor()` (both
+  `<meta name="theme-color">` tags get the forced colour, or their own colour back for System).
+- `app/layout.tsx` renders `THEME_SCRIPT` in `<head>` (constant script, never user data); `<html suppressHydrationWarning>`.
+- `app/globals.css`: dark tokens under `@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {...} }`
+  and under `:root[data-theme="dark"] {...}` (keep the two blocks identical); same for the `.seg button.on` dark rule;
+  `color-scheme` forced per data-theme. Any new component-level dark rule must use both selectors.
+- Settings page: **Appearance** (System / Light / Dark, this device) and **Language** (English / Português, saved
+  at once via `PUT /api/settings { uiLanguage }`), all words through `lib/i18n/shell.ts`.
+
+## Review module (review-builder, Task 1 — batch A) — `worker/modules/review-match.ts`, `review-allowance.ts`, `review.ts`, `app/review/page.tsx`
+Consumes: `billPattern`, `hasWords` (finance-insights), `normalizePayee`, `listBills`, `budgetStatuses`,
+`buildForecast`, `computePlan`, `storedCdi` (goals), `collectItems` / `expandItems` (core), `tr`, `useT`. Fills
+`lib/i18n/review.ts`, `worker/i18n/review.ts`. Produces:
+- `matchBillPayments(bills: Bill[], txs: { id: string; date: ISODate; amount_minor: Minor; payee: string | null }[],
+  from: ISODate, to: ISODate): { matched: Set<string>; unmatched: { id: string; payee: string; due: ISODate }[] }`.
+  For each non-income bill occurrence due in [from−12, to] (±30 days for yearly), pick at most one tx: the payee
+  matches the pattern, the date is within the window, `|amount| ∈ [0.75, 1.25] × bill.amount` (integer maths:
+  `4·|a| ≥ 3·b && 4·|a| ≤ 5·b`), nearest date first, then nearest amount. A tx is never matched twice.
+- `monthCommitments(env, settings, month): Promise<{ income_minor: Minor | null; lines: AllowanceLine[];
+  committed_minor: Minor }>`: monthly bills and subscriptions; yearly bills as `floor(amount/12)`; yearly income as
+  `floor(amount/12)`; per active goal `computePlan(goal, contributions with month < M, M, cdi)
+  .needed_per_month_from_now_minor`. Income falls back to `settings.monthlyIncomeMinor`, else null.
+- `allowanceFor(env, settings, weekStart: ISODate): Promise<Allowance>`: base = Σ over the week's months of
+  `floor(free(M) × daysOfWeekIn(M) / daysInMonth(M))`; carry from the earlier weeks of the same month; spent = −Σ
+  amounts of expense-category txs in the week, not matched; status `no_income` when income is null (base, available
+  and left null); `over_committed` when free < 0 (base 0, `gap_minor` = −free).
+- `register(router: Router, providers: TimedItemProvider[])`: `GET /api/review/week?start=` → `WeekReview`,
+  `GET /api/review/month?month=` → `MonthReview`, `GET /api/review/year?year=` → `YearReview`;
+  `POST|DELETE /api/review/:period/:key/done`; `GET /api/review/allowance` → `{ allowance: Allowance }` (current week,
+  for the Home card).
+- `nudgeProvider: NudgeProvider`: ids `review:week:<monday>` (Sunday ≥ `reviewHour` local, until marked or the week
+  after ends), `review:month:<YYYY-MM>` (1st ≥ 09:00, for 7 days), `review:year:<YYYY>` (1 Jan ≥ 10:00, for 14 days);
+  kinds `review_week` / `review_month` / `review_year`; push true; titles from `tr(settings, 'review.push.week' | …)`,
+  no amounts.
+- `app/review/page.tsx`: Week · Month · Year segments, ‹ › period navigation, allowance card with a "why this number?"
+  sheet listing `committed` lines, tidy rows re-categorised via the existing transaction PUT, "Mark reviewed". `useT()`
+  only, no literal text.
+
+## Pets in the Health hub + upkeep in Português (upkeep-builder, Task 2 — batch A) — `worker/modules/upkeep*.ts`, `app/upkeep/**`, `app/renewals/**`
+Fills `lib/i18n/upkeep.ts`, `worker/i18n/upkeep.ts`. Produces:
+- `timedTitle(item, owner: { name: string; kind: 'person' | 'pet' } | null, settings): string`: a pet item with
+  show_details off → `tr('upkeep.generic.pet')` ("Pet care" / "Cuidados do pet"); a health item →
+  `tr('upkeep.generic.<health_kind|none>')`; show_details on → `"<owner>: <title>"` for pets, `"<title> — <owner>"` for
+  people. Every caller updated (provider, renewals, review via import).
+- Pet templates in `TEMPLATES` (keys `pet.dog.v10`, `pet.dog.rabies`, `pet.dog.flea` (1 m), `pet.dog.deworm` (3 m),
+  `pet.dog.checkup` (12 m), `pet.cat.v4`, `pet.cat.rabies`, `pet.cat.deworm`, `pet.cat.checkup`, `pet.other.checkup`),
+  each `area 'health'`, `health_kind` vaccine/other/checkup, and a new template field `for: 'person' | 'pet'`. Apply
+  rejects a pet template for a person and the reverse (400). For a pet owner, templates are filtered by
+  `people.species` (dog / cat / other). Template titles become i18n keys.
+- A new item for a pet defaults to `show_details = 1`. Health hub grouping: "Me", then people, then pets (🐾 + name).
+
+## Pets in people + gifts in Português (gifts-builder, Task 3 — batch A) — `worker/modules/gifts.ts`, `app/gifts/**`
+Fills `lib/i18n/gifts.ts`, `worker/i18n/gifts.ts`. Produces:
+- `/api/people` POST/PUT accept `kind` (`'person' | 'pet'`, default `'person'`; anything else 400) and `species`
+  (≤ 30 chars, only when the kind is pet, else stored null). GET returns both.
+- Occasion TimedItem titles through `tr` ("Thor's birthday" / "Aniversário de Thor").
+- Gift screens: a 🐾 badge for pets; "This is a pet" toggle with a species choice (Dog / Cat / Other).
+
+## Money and house in Português (finance-builder, Task 4 — batch A) — `app/money/**`, `app/house/**`, `components/goal-form.tsx`, `worker/modules/finance*.ts`, `goals.ts`, `house.ts`
+Fills `lib/i18n/money.ts`, `worker/i18n/finance.ts`. Nudge titles/bodies, "Card bill", goal deposit TimedItem titles
+through `tr`; bill names stay user text. Tests: `finance nudge titles in pt-BR` (budget_over, low_balance,
+subscription_suggest); `goal deposit TimedItem title in pt-BR`.
+
+## Vault and security in Português (vault-builder, Task 5 — batch B)
+`app/vault/**`, `app/security/**`, `lib/passkey-client.ts` messages, vault TimedItem titles ("Passport expires" →
+"Passaporte vence"); fills `lib/i18n/vault.ts`, `worker/i18n/vault.ts`. Tests: `doc expiry title in pt-BR`,
+`check-i18n app/vault app/security`.
+
+## Watchlist in Português (watchlist-builder, Task 6 — batch B)
+`app/watchlist/**`, fills `lib/i18n/watchlist.ts`. The TMDB / JustWatch attribution lines stay verbatim in English
+(mark them `i18n-ignore`). Test: `check-i18n app/watchlist`.
+
+## Reminders and notifications in Português (reminders-builder, Task 7 — batch B)
+`app/reminders/**`, `app/notifications/**`, push payload texts in `worker/integrations/push.ts` through `tr`; fills
+`lib/i18n/reminders.ts`, `worker/i18n/reminders.ts`. Test: `push payload title follows uiLanguage`.
+
+## Calendar and shortcuts screens in Português (calendar-sync-builder, Task 8 — batch B)
+`app/calendar/**`, `app/shortcuts/**`, fills `lib/i18n/calendar.ts`; ICS calendar name / `X-WR-CALNAME` via
+`worker/i18n/calendar.ts`. Test: `ICS calendar name in pt-BR`. Siri replies stay English.
+
+Each of Tasks 1–8 ends with `npm run check && npx next build && node scripts/check-i18n.ts <their paths>` passing.
+
+## Integration (architect, Task 9 — after QA approves Tasks 1–8)
+- Wiring: `review.register(r, providers)`; `nudgeProviders += review.nudgeProvider`; `push.ts` deep link `review:*` →
+  `/review?period=week|month|year&key=…`.
+- Home: allowance card from `GET /api/review/allowance` when `showAllowanceOnHome` ("R$ 420 left this week" + "of
+  R$ 650", links to `/review`; `no_income` → set your income). More: "Weekly review" row. Shell, Home, More, Settings
+  and shared components translated (`lib/i18n/shell.ts`, `common.ts`).
+- Settings: monthly income (existing), allowance cushion, review hour, show allowance on Home.
+- `package.json` `check`: `tsc --noEmit && node scripts/check-i18n.ts app components && node --test …`.
+- Tests: `nudge titles follow uiLanguage`; `review push deep link`; `allowance endpoint behind the lock`.
+
+## Contract change log
+- v4 — reviews (week/month/year, weekly allowance, `review_marks`, `review_*` nudges), pets (`people.kind`/`species`),
+  i18n (`uiLanguage`, `shared/i18n.ts`, per-module `lib/i18n/*` + `worker/i18n/*`, `useT`, `tr`, `check-i18n`), per-device
+  theme (`lib/theme.ts`, `data-theme`), settings `allowanceCushionMinor` / `reviewHour` / `showAllowanceOnHome`,
+  `billPattern` exported from finance-insights; migration `0010_v4.sql`.

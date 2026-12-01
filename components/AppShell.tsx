@@ -4,7 +4,8 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormE
 import Link from 'next/link';
 import { usePathname, useSearchParams } from 'next/navigation';
 import { ApiError, get, idleTooLong, lastApiActivity, post, setUnauthorizedHandler } from '../lib/api';
-import { todayIn } from '../lib/format';
+import { setDateLanguage, todayIn } from '../lib/format';
+import { syncThemeColor } from '../lib/theme';
 import { getFlag, isStale, loginWithPasskey, passkeysSupported, prepareLogin, setFlag, type Prepared } from '../lib/passkey-client';
 import type { PasskeyInfo, Settings } from '../shared/types';
 import { AppContext, type AppApi, type ConfirmOptions } from './app-context';
@@ -275,8 +276,13 @@ export function AppShell({ children }: { children: ReactNode }) {
     if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('/sw.js').catch(() => {});
   }, []);
 
+  // v4: the status-bar colour follows the device theme chosen in Settings → Appearance (lib/theme.ts).
+  useEffect(() => { syncThemeColor(); }, []);
+
   const api = useMemo<AppApi | null>(() => {
     if (!settings) return null;
+    // Date words follow the UI language; set before the pages render with the new settings.
+    setDateLanguage(settings.uiLanguage);
     return {
       settings,
       setSettings,
