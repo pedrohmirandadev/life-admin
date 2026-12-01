@@ -4,7 +4,8 @@ import { useState } from 'react';
 import { del, get, post } from '../../../lib/api';
 import { fmtDate } from '../../../lib/format';
 import type { Account, Category, ImportBatch, ImportPreview } from '../../../shared/types';
-import { useApp } from '../../../components/app-context';
+import { useApp, useT } from '../../../components/app-context';
+import { catLabel } from '../../../lib/i18n/money';
 import { Chip, Empty, ErrorCard, Group, Loading, PageHeader, Row, Section, useLoad, useMoney } from '../../../components/ui';
 
 /** Read a file as text; OFX from Brazilian banks is often Windows-1252, so retry when UTF-8 shows replacement marks. */
@@ -16,10 +17,12 @@ async function readText(file: File): Promise<string> {
 
 type Preview = ImportPreview & { balance_applies?: boolean };
 
-const SOURCE_LABEL: Record<string, string> = { nubank_account_csv: 'Nubank account CSV', nubank_card_csv: 'Nubank card CSV', ofx: 'OFX statement' };
+const SOURCE_KEY: Record<string, string> = { nubank_account_csv: 'money.src_nubank_account', nubank_card_csv: 'money.src_nubank_card', ofx: 'money.src_ofx' };
 
 export default function ImportPage() {
   const { toast, confirm } = useApp();
+  const t = useT();
+  const sourceLabel = (s: string): string | undefined => (SOURCE_KEY[s] ? t(SOURCE_KEY[s]!) : undefined);
   const m = useMoney();
   const { data, error, reload } = useLoad(async () => {
     const [a, c, b] = await Promise.all([get<{ accounts: Account[] }>('/api/accounts'), get<{ categories: Category[] }>('/api/categories'), get<{ batches: ImportBatch[] }>('/api/import/batches')]);
@@ -32,7 +35,7 @@ export default function ImportPage() {
   const [setBalance, setSetBalance] = useState(true);
   const [busy, setBusy] = useState(false);
 
-  const header = <PageHeader title="Import" subtitle="Nubank CSV or an OFX statement" back={{ href: '/money', label: 'Money' }} />;
+  const header = <PageHeader title={t('money.import')} subtitle={t('money.import_sub')} back={{ href: '/money', label: t('money.title') }} />;
   if (error) return <>{header}<ErrorCard error={error} retry={reload} /></>;
   if (!data) return <>{header}<Loading /></>;
 
@@ -52,7 +55,7 @@ export default function ImportPage() {
       setSetBalance(p.balance_applies !== false);
     } catch (e) {
       setPreview(null);
-      toast(e instanceof Error ? e.message : 'Could not read that file', 'bad');
+      toast(e instanceof Error ? e.message : t('money.err_read'), 'bad');
     } finally { setBusy(false); }
   };
   const pick = async (f: File | null): Promise<void> => {
@@ -71,11 +74,11 @@ export default function ImportPage() {
         ...body(), set_balance: setBalance && !!preview.balance && preview.balance_applies !== false,
         overrides: Object.entries(overrides).map(([line, category_id]) => ({ line: Number(line), category_id })),
       });
-      toast(`Imported ${r.batch.rows_new} transactions`);
+      toast(t('money.imported', { count: r.batch.rows_new }));
       setPreview(null); setFile(null); setOverrides({});
       reload();
     } catch (e) {
-      toast(e instanceof Error ? e.message : 'Import failed', 'bad');
+      toast(e instanceof Error ? e.message : t('money.err_import'), 'bad');
     } finally { setBusy(false); }
   };
 
@@ -84,65 +87,65 @@ export default function ImportPage() {
     <>
       {header}
       <div className="card">
-        <label>Account
+        <label>{t('money.account')}
           <select value={accountId} onChange={(e) => { setAccountId(e.target.value); setOverrides({}); if (file) void runPreview(e.target.value, file); else setPreview(null); }}>
             {data.accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
           </select>
         </label>
-        <label>File
+        <label>{t('money.file')}
           <input type="file" accept=".csv,.ofx,.qfx,text/csv" onChange={(e) => { const f = e.target.files?.[0] ?? null; e.target.value = ''; void pick(f); }} />
         </label>
-        <p className="muted small">The file stays between you and your own server. No bank passwords are ever needed.</p>
+        <p className="muted small">{t('money.import_privacy')}</p>
       </div>
 
       {preview && (
         <>
-          <Section title={SOURCE_LABEL[preview.source] ?? 'Preview'} />
+          <Section title={sourceLabel(preview.source) ?? t('money.preview')} />
           <div className="card">
             <div className="grid3">
-              <div className="stat"><div className="label">New</div><div className="value good">{preview.counts.new}</div></div>
-              <div className="stat"><div className="label">Already imported</div><div className="value">{preview.counts.duplicate}</div></div>
-              <div className="stat"><div className="label">Errors</div><div className={`value ${preview.counts.error ? 'bad' : ''}`}>{preview.counts.error}</div></div>
+              <div className="stat"><div className="label">{t('money.new')}</div><div className="value good">{preview.counts.new}</div></div>
+              <div className="stat"><div className="label">{t('money.already_imported')}</div><div className="value">{preview.counts.duplicate}</div></div>
+              <div className="stat"><div className="label">{t('money.errors')}</div><div className={`value ${preview.counts.error ? 'bad' : ''}`}>{preview.counts.error}</div></div>
             </div>
             {preview.balance && preview.balance_applies !== false && (
-              <label className="row"><span>Set balance to {m.money(preview.balance.amount_minor)} ({fmtDate(preview.balance.date)})</span>
+              <label className="row"><span>{t('money.set_balance_to', { amount: m.money(preview.balance.amount_minor), date: fmtDate(preview.balance.date) })}</span>
                 <input type="checkbox" className="check" checked={setBalance} onChange={(e) => setSetBalance(e.target.checked)} /></label>
             )}
             {preview.balance && preview.balance_applies === false && (
-              <p className="muted small">This statement’s balance ({fmtDate(preview.balance.date)}) is older than the balance already set, so it won’t replace it.</p>
+              <p className="muted small">{t('money.balance_older', { date: fmtDate(preview.balance.date) })}</p>
             )}
-            <div className="actions"><button disabled={busy || (!fresh.length && !preview.balance)} onClick={() => void commit()}>Import {fresh.length} transactions</button></div>
+            <div className="actions"><button disabled={busy || (!fresh.length && !preview.balance)} onClick={() => void commit()}>{t('money.import_n', { count: fresh.length })}</button></div>
           </div>
           <Group>
             {preview.rows.slice(0, 300).map((r) => (
               <Row key={r.line} icon={r.status === 'error' ? 'alert' : 'card'} color={r.status === 'error' ? 'var(--red)' : r.status === 'duplicate' ? 'var(--gray)' : 'var(--green)'}
-                title={r.payee || '—'} sub={r.status === 'error' ? r.error : `${r.date ? fmtDate(r.date) : ''}${r.status === 'duplicate' ? ' · already imported' : ''}`}
+                title={r.payee || '—'} sub={r.status === 'error' ? r.error : `${r.date ? fmtDate(r.date) : ''}${r.status === 'duplicate' ? ` · ${t('money.already_imported_lc')}` : ''}`}
                 value={r.amount_minor === null ? '' : m.money(r.amount_minor)} valueClass={(r.amount_minor ?? 0) > 0 ? 'good' : ''}>
                 {r.status === 'new' && (
-                  <select aria-label="Category" value={overrides[r.line] ?? r.category_id ?? ''} onChange={(e) => setOverrides({ ...overrides, [r.line]: e.target.value })}>
-                    {data.categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                  <select aria-label={t('money.category')} value={overrides[r.line] ?? r.category_id ?? ''} onChange={(e) => setOverrides({ ...overrides, [r.line]: e.target.value })}>
+                    {data.categories.map((c) => <option key={c.id} value={c.id}>{catLabel(t, c.id, c.name)}</option>)}
                   </select>
                 )}
               </Row>
             ))}
           </Group>
-          {preview.rows.length > 300 && <p className="group-foot">Showing the first 300 of {preview.rows.length} rows; all new rows are imported.</p>}
+          {preview.rows.length > 300 && <p className="group-foot">{t('money.first_300', { total: preview.rows.length })}</p>}
         </>
       )}
 
-      <Section title="Past imports" />
+      <Section title={t('money.past_imports')} />
       <Group>
         {data.batches.length ? data.batches.map((b) => (
-          <Row key={b.id} icon="import" color={b.undone_at ? 'var(--gray)' : 'var(--blue)'} title={b.file_name || SOURCE_LABEL[b.source] || b.source}
-            sub={`${fmtDate(b.created_at.slice(0, 10))} · ${b.rows_new} new, ${b.rows_duplicate} skipped`}
-            value={b.undone_at ? <Chip tone="muted">Undone</Chip> : undefined}>
+          <Row key={b.id} icon="import" color={b.undone_at ? 'var(--gray)' : 'var(--blue)'} title={b.file_name || sourceLabel(b.source) || b.source}
+            sub={`${fmtDate(b.created_at.slice(0, 10))} · ${`${t('money.batch_new', { count: b.rows_new })}, ${t('money.batch_skipped', { count: b.rows_duplicate })}`}`}
+            value={b.undone_at ? <Chip tone="muted">{t('money.undone')}</Chip> : undefined}>
             {!b.undone_at && (
               <button className="small secondary" onClick={async () => {
-                if (await confirm('Remove all transactions from this import?', { confirmLabel: 'Undo import' })) { await del(`/api/import/batches/${b.id}`); toast('Import undone'); reload(); }
-              }}>Undo</button>
+                if (await confirm(t('money.undo_confirm'), { confirmLabel: t('money.undo_import') })) { await del(`/api/import/batches/${b.id}`); toast(t('money.import_undone')); reload(); }
+              }}>{t('money.undo')}</button>
             )}
           </Row>
-        )) : <Empty>No imports yet.</Empty>}
+        )) : <Empty>{t('money.no_imports')}</Empty>}
       </Group>
     </>
   );

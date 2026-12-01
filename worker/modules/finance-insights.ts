@@ -1,6 +1,7 @@
 // Budgets, the 30-day cash forecast, subscription detection and finance nudges.
 
 import { all } from '../core/db.ts';
+import { tr } from '../core/i18n.ts';
 import { addDays, addMonthsToKey, diffDays, todayIn } from '../core/dates.ts';
 import { normalizePayee } from '../core/text.ts';
 import { formatMoney } from '../../lib/money.ts';
@@ -131,7 +132,7 @@ export async function buildForecast(env: Env, settings: Settings, days = 30, now
       const extras = (cardExtras.get(card.id) ?? []).filter((x) => x.date >= lo && x.date < closing);
       const total = (i === 0 ? Math.max(0, -card.balance_minor) : 0) + extras.reduce((s, x) => s + x.bill.amount_minor, 0);
       prevClosing = closing;
-      if (total > 0) events.push({ date: dueDate, label: `${card.name} bill`, amount_minor: -total, kind: 'card_bill', ref: card.id });
+      if (total > 0) events.push({ date: dueDate, label: tr(settings, 'finance.card_bill', { card: card.name }), amount_minor: -total, kind: 'card_bill', ref: card.id });
     });
   }
 
@@ -220,8 +221,15 @@ function moneyText(settings: Settings, minor: number): string {
 const slug = (s: string): string => s.replace(/\s+/g, '_');
 const dismissPath = (id: string): string => `/api/nudges/${encodeURIComponent(id)}/dismiss`;
 
-function inDays(n: number): string {
-  return n === 0 ? 'today' : n === 1 ? 'tomorrow' : `in ${n} days`;
+/** Built-in category names are translated by id at display time (DB rows keep their English names). */
+export function categoryLabel(settings: Settings, id: string, name: string): string {
+  const key = `finance.cat.${id}`;
+  const out = tr(settings, key);
+  return out === key ? name : out;
+}
+
+function inDays(settings: Settings, n: number): string {
+  return n === 0 ? tr(settings, 'finance.when_today') : n === 1 ? tr(settings, 'finance.when_tomorrow') : tr(settings, 'finance.when_days', { n });
 }
 
 export async function buildNudges(env: Env, settings: Settings, now: Date = new Date()): Promise<Nudge[]> {
@@ -241,18 +249,18 @@ export async function buildNudges(env: Env, settings: Settings, now: Date = new 
     const yearly = s.intervalMonths === 12;
         out.push({
       id, module: 'finance', kind: 'subscription_suggest', severity: 'info', push: false,
-      title: `Is ${s.payee} a subscription?`,
-      body: yearly ? `Charged ${m(s.amountMinor)} once a year.` : `Charged ${m(s.amountMinor)} every month — ${m(s.amountMinor * 12)} a year.`,
+      title: tr(settings, 'finance.sub_suggest_title', { payee: s.payee }),
+      body: yearly ? tr(settings, 'finance.sub_suggest_body_yearly', { amount: m(s.amountMinor) }) : tr(settings, 'finance.sub_suggest_body_monthly', { amount: m(s.amountMinor), year: m(s.amountMinor * 12) }),
       actions: [
         {
-          label: 'Add as subscription', method: 'POST', path: '/api/bills', dismisses: true, style: 'primary',
+          label: tr(settings, 'finance.action_add_sub'), method: 'POST', path: '/api/bills', dismisses: true, style: 'primary',
           body: {
             payee: s.payee, amount_minor: s.amountMinor, kind: 'subscription', day_of_month: Number(s.lastDate.slice(8, 10)),
             interval_months: s.intervalMonths, start_date: s.lastDate, category_id: 'cat_subscriptions',
             account_id: s.accountId, match_pattern: s.key, autopay: true,
           },
         },
-        { label: 'Not a subscription', method: 'POST', path: dismissPath(id), body: {}, dismisses: false, style: 'secondary' },
+        { label: tr(settings, 'finance.action_not_sub'), method: 'POST', path: dismissPath(id), body: {}, dismisses: false, style: 'secondary' },
       ],
     });
   }
@@ -272,12 +280,12 @@ export async function buildNudges(env: Env, settings: Settings, now: Date = new 
         const remindDate = addDays(renew, -2) < today ? today : addDays(renew, -2);
         out.push({
           id: `finance:price_increase:${b.id}:${price}`, module: 'finance', kind: 'price_increase', severity: 'warn', push: true,
-          title: `${b.payee} went up to ${m(price)}`, body: `Was ${m(b.amount_minor)} — ${m(more)} more a year`,
+          title: tr(settings, 'finance.price_up_title', { payee: b.payee, price: m(price) }), body: tr(settings, 'finance.price_up_body', { was: m(b.amount_minor), more: m(more) }),
           actions: [
-            { label: 'Keep it', method: 'PUT', path: `/api/bills/${b.id}`, body: { amount_minor: price }, dismisses: true, style: 'primary' },
+            { label: tr(settings, 'finance.action_keep_it'), method: 'PUT', path: `/api/bills/${b.id}`, body: { amount_minor: price }, dismisses: true, style: 'primary' },
             {
-              label: 'Remind me to cancel', method: 'POST', path: '/api/reminders', dismisses: true, style: 'secondary',
-              body: { title: `Cancel ${b.payee}?`, date: remindDate, repeat: 'none', alert_days_before: 0 },
+              label: tr(settings, 'finance.action_remind_cancel'), method: 'POST', path: '/api/reminders', dismisses: true, style: 'secondary',
+              body: { title: tr(settings, 'finance.cancel_reminder_title', { payee: b.payee }), date: remindDate, repeat: 'none', alert_days_before: 0 },
             },
           ],
         });
@@ -289,10 +297,10 @@ export async function buildNudges(env: Env, settings: Settings, now: Date = new 
         const id = `finance:renewal_soon:${b.id}:${b.next_date}`;
         out.push({
           id, module: 'finance', kind: 'renewal_soon', severity: 'info', push: true,
-          title: `${b.payee} renews ${inDays(n)}`, body: `${m(b.amount_minor)} — still using it?`,
+          title: tr(settings, 'finance.renews_title', { payee: b.payee, when: inDays(settings, n) }), body: tr(settings, 'finance.renews_body', { amount: m(b.amount_minor) }),
           actions: [
-            { label: 'Keep', method: 'POST', path: dismissPath(id), body: {}, dismisses: false, style: 'primary' },
-            { label: 'Cancel subscription', method: 'PUT', path: `/api/bills/${b.id}`, body: { active: false }, dismisses: true, style: 'danger' },
+            { label: tr(settings, 'finance.action_keep'), method: 'POST', path: dismissPath(id), body: {}, dismisses: false, style: 'primary' },
+            { label: tr(settings, 'finance.action_cancel_sub'), method: 'PUT', path: `/api/bills/${b.id}`, body: { active: false }, dismisses: true, style: 'danger' },
           ],
         });
       }
@@ -306,10 +314,10 @@ export async function buildNudges(env: Env, settings: Settings, now: Date = new 
     out.push({
       id: `finance:budget_${over ? 'over' : 'near'}:${s.category_id}:${month}`, module: 'finance',
       kind: over ? 'budget_over' : 'budget_near', severity: over ? 'bad' : 'warn', push: over, actions: [],
-      title: over ? `${s.category} is over budget` : `${s.category}: ${Math.floor((s.spent_minor * 100) / s.available_minor)}% of budget used`,
+      title: over ? tr(settings, 'finance.budget_over_title', { category: categoryLabel(settings, s.category_id, s.category) }) : tr(settings, 'finance.budget_near_title', { category: categoryLabel(settings, s.category_id, s.category), percent: Math.floor((s.spent_minor * 100) / s.available_minor) }),
       body: over
-        ? `${m(s.spent_minor)} of ${m(s.available_minor)} — ${m(s.spent_minor - s.available_minor)} over`
-        : `${m(s.spent_minor)} of ${m(s.available_minor)} — ${m(s.remaining_minor)} left`,
+        ? tr(settings, 'finance.budget_over_body', { spent: m(s.spent_minor), limit: m(s.available_minor), over: m(s.spent_minor - s.available_minor) })
+        : tr(settings, 'finance.budget_near_body', { spent: m(s.spent_minor), limit: m(s.available_minor), left: m(s.remaining_minor) }),
     });
   }
 
@@ -321,8 +329,8 @@ export async function buildNudges(env: Env, settings: Settings, now: Date = new 
     if (f.lowest.balance_minor < 0) {
       out.push({
         id: `finance:low_balance:${f.lowest.date}`, module: 'finance', kind: 'low_balance', severity: 'bad', push: true,
-        title: `Balance may go below zero ${inDays(diffDays(today, f.lowest.date))}`,
-        body: `Lowest point: ${m(f.lowest.balance_minor)} on ${f.lowest.date}`, actions: [],
+        title: tr(settings, 'finance.low_balance_title', { when: inDays(settings, diffDays(today, f.lowest.date)) }),
+        body: tr(settings, 'finance.low_balance_body', { amount: m(f.lowest.balance_minor), date: f.lowest.date }), actions: [],
       });
     }
   }
@@ -330,12 +338,12 @@ export async function buildNudges(env: Env, settings: Settings, now: Date = new 
     if (!a.anchor_date) {
       out.push({
         id: `finance:stale_balance:${a.id}:never`, module: 'finance', kind: 'stale_balance', severity: 'info', push: false, actions: [],
-        title: `Set your ${a.name} balance to see your forecast`, body: 'Type today’s balance in Money, or import a statement that includes it.',
+        title: tr(settings, 'finance.stale_never_title', { account: a.name }), body: tr(settings, 'finance.stale_never_body'),
       });
     } else if (diffDays(a.anchor_date, today) > 14) {
       out.push({
         id: `finance:stale_balance:${a.id}:${a.anchor_date}`, module: 'finance', kind: 'stale_balance', severity: 'info', push: false, actions: [],
-        title: `Update the balance of ${a.name}`, body: `Last set ${diffDays(a.anchor_date, today)} days ago — the forecast depends on it.`,
+        title: tr(settings, 'finance.stale_title', { account: a.name }), body: tr(settings, 'finance.stale_body', { days: diffDays(a.anchor_date, today) }),
       });
     }
   }

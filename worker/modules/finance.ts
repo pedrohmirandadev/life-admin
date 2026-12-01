@@ -5,6 +5,7 @@ import { all, first, run, changes, newId, nowIso } from '../core/db.ts';
 import { isValidDate, isValidMonth, todayIn } from '../core/dates.ts';
 import { monthlyOnDay, yearlyOn } from '../core/recurrence.ts';
 import { normalizePayee } from '../core/text.ts';
+import { tr } from '../core/i18n.ts';
 import { makeItem, nineAm, type TimedItemProvider } from '../core/timed-items.ts';
 import type { Router } from '../core/router.ts';
 import type { Env } from '../env.ts';
@@ -339,8 +340,8 @@ export const provider: TimedItemProvider = {
       const amount = `${Math.floor(b.amount_minor / 100)}.${String(b.amount_minor % 100).padStart(2, '0')}`;
       return makeItem({
         module: 'finance', entityId: b.id, kind: isSub ? 'subscription_renewal' : 'bill_due',
-        title: isSub ? `Renews: ${b.payee}` : `Bill due: ${b.payee}`,
-        notes: settings.privacyMode ? null : `Amount: ${amount} ${b.currency}`,
+        title: tr(settings, isSub ? 'finance.bill_renews' : 'finance.bill_due', { payee: b.payee }),
+        notes: settings.privacyMode ? null : tr(settings, 'finance.bill_amount_note', { amount, currency: b.currency }),
         date, tz: settings.timezone,
         recurrence: yearly ? yearlyOn(month, Number(date.slice(8, 10))) : monthlyOnDay(b.day_of_month),
         alertsMinutesBefore: [nineAm(isSub ? 7 : 3)], updatedAt: b.updated_at,
