@@ -55,7 +55,7 @@ export default function GiftsPage() {
                     <div className="title">{p.kind === 'pet' && <span title={t('gifts.pet_badge')} role="img" aria-label={t('gifts.pet_badge')}>🐾 </span>}{p.name}</div>
                     <div className="sub">
                       {p.next
-                        ? `${p.next.type === 'birthday' ? t('gifts.birthday') : p.next.label || p.next.type} ${p.next.days_until === 0 ? t('gifts.today') : t('gifts.in_days', { count: p.next.days_until ?? 0 })}`
+                        ? `${p.next.type === 'birthday' ? t('gifts.birthday') : p.next.label || t(`gifts.kind_${p.next.type}`)} ${p.next.days_until === 0 ? t('gifts.today') : t('gifts.in_days', { count: p.next.days_until ?? 0 })}`
                         : t('gifts.no_dates')}
                     </div>
                   </div>

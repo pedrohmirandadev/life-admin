@@ -94,7 +94,7 @@ function Person() {
             {p.occasions.map((o) => (
               <li key={o.id} className="row">
                 <div>
-                  <div className="title">{o.type === 'birthday' ? t('gifts.birthday') : o.label || o.type}</div>
+                  <div className="title">{o.type === 'birthday' ? t('gifts.birthday') : o.label || t(`gifts.kind_${o.type}`)}</div>
                   <div className="sub">{o.next_date ? `${fmtDate(o.next_date, { day: 'numeric', month: 'long' })} · ${t('gifts.in_days', { count: o.days_until ?? 0 })}` : ''} · {t('gifts.reminder_days_before', { count: o.lead_days })}</div>
                 </div>
                 <button className="danger" aria-label={t('gifts.delete')} onClick={async () => {
