@@ -15,7 +15,7 @@ import type {
   UpkeepItemView, UpkeepLogEntry, UpkeepSchedule,
 } from '../../shared/types.ts';
 import { advanceAfterDone, advanceFixed, dueStatus, timedTitle, validateItem, KM_SOON } from './upkeep-schedule.ts';
-import { TEMPLATES, templatesFor } from './upkeep-templates.ts';
+import { TEMPLATES, templatesFor, speciesGroup } from './upkeep-templates.ts';
 
 const AREAS = ['home', 'car', 'health', 'other'] as const satisfies readonly UpkeepArea[];
 const SCHEDULES = ['after_done', 'fixed', 'once'] as const satisfies readonly UpkeepSchedule[];
@@ -395,7 +395,7 @@ export function register(router: Router, providers: TimedItemProvider[]): void {
     const b = await readJson(request);
     const assetId = str(b, 'asset_id', { required: false, max: 80 });
     const personId = str(b, 'person_id', { required: false, max: 80 });
-    const owner = personId ? await first<{ kind: 'person' | 'pet' }>(env, 'SELECT kind FROM people WHERE id = ?', personId) : null;
+    const owner = personId ? await first<{ kind: 'person' | 'pet'; species: string | null }>(env, 'SELECT kind, species FROM people WHERE id = ?', personId) : null;
     if (personId && !owner) throw badRequest('Person not found');
     const ownerKind = owner?.kind ?? 'person';
     if (!Array.isArray(b.items) || !b.items.length || b.items.length > 40) throw badRequest('items must be a list of 1-40 templates');
@@ -411,6 +411,7 @@ export function register(router: Router, providers: TimedItemProvider[]): void {
       if (!tpl) throw badRequest(`Unknown template ${String(entry.key)}`);
       const isHealth = tpl.area === 'health';
       const title = tr(settings, `upkeep.tpl.${tpl.key}`);
+      if (isHealth && tpl.for === 'pet' && ownerKind === 'pet' && !tpl.key.startsWith(`pet.${speciesGroup(owner?.species)}.`)) throw badRequest(`"${title}" is for another kind of pet`);
       if (isHealth && tpl.for !== ownerKind) throw badRequest(tpl.for === 'pet' ? `"${title}" is for a pet` : `"${title}" is not for a pet`);
       if (!isHealth && !assetId) throw badRequest(`Choose a ${tpl.area === 'car' ? 'vehicle' : 'home'} for "${title}"`);
       const asset = isHealth ? null : assetId;
@@ -516,6 +517,7 @@ export const nudgeProvider: NudgeProvider = {
   async listNudges(env, settings) {
     const today = todayIn(settings.timezone);
     const out: Nudge[] = [];
+    const nf = new Intl.NumberFormat(settings.locale);
     const rows = await all<ItemRow>(env, `${ITEM_SELECT} WHERE ${ACTIVE} AND i.asset_id IS NOT NULL AND a.kind = 'vehicle'`);
     for (const r of rows) {
       if (r.next_due_km === null) continue;
@@ -526,8 +528,8 @@ export const nudgeProvider: NudgeProvider = {
         id: `upkeep:km:${r.id}:${r.next_due_km}`, module: 'upkeep', kind: 'upkeep_km_due',
         severity: status === 'overdue' ? 'bad' : 'warn',
         title: tr(settings, status === 'overdue' ? 'upkeep.nudge.km_overdue' : 'upkeep.nudge.km_soon', { title: r.title }),
-        body: tr(settings, 'upkeep.nudge.km_body', { asset: r.asset_name ?? '', km: r.next_due_km })
-          + (left === null ? '' : ' ' + (left <= 0 ? tr(settings, 'upkeep.nudge.km_over', { km: -left }) : tr(settings, 'upkeep.nudge.km_left', { km: left, soon: KM_SOON }))),
+        body: tr(settings, 'upkeep.nudge.km_body', { asset: r.asset_name ?? '', km: nf.format(r.next_due_km) })
+          + (left === null ? '' : ' ' + (left <= 0 ? tr(settings, 'upkeep.nudge.km_over', { km: nf.format(-left) }) : tr(settings, 'upkeep.nudge.km_left', { km: nf.format(left) }))),
         push: true, actions: [],
       });
     }

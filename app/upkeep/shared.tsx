@@ -115,7 +115,6 @@ export function useUpkeepActions(reload: () => void) {
   const addItem = (area: UpkeepArea, assets: UpkeepAsset[], people: Person[]): void => {
     const health = area === 'health';
     if (!health && !assets.length) { toast(area === 'car' ? t('upkeep.need.vehicle') : t('upkeep.need.home'), 'bad'); return; }
-    const pets = new Set(people.filter((p) => p.kind === 'pet').map((p) => p.id));
     openForm({
       title: area === 'car' ? t('upkeep.new.car') : area === 'home' ? t('upkeep.new.home') : t('upkeep.new.health'),
       fields: [
@@ -132,7 +131,8 @@ export function useUpkeepActions(reload: () => void) {
         { name: 'last', label: t('upkeep.form.last'), type: 'date' },
         { name: 'lead', label: t('upkeep.form.lead'), type: 'number', value: 14, min: 0, maxValue: 90 },
         { name: 'renewal', label: t('upkeep.form.renewal'), type: 'checkbox', value: false },
-        ...(health ? [{ name: 'details', label: t('upkeep.form.details'), type: 'checkbox', value: false,
+        ...(health ? [{ name: 'details', label: t('upkeep.form.details'), type: 'select', value: 'auto',
+          options: [{ value: 'auto', label: t('upkeep.form.details_auto') }, { value: 'show', label: t('upkeep.form.details_show') }, { value: 'generic', label: t('upkeep.form.details_generic') }],
           hint: t('upkeep.form.details_hint') } as Field] : []),
       ],
       onSubmit: async (v) => {
@@ -152,7 +152,7 @@ export function useUpkeepActions(reload: () => void) {
           interval_km: schedule === 'after_done' && area === 'car' ? num(str(v.km)) : null,
           next_due_date: due || null, last_done_on: schedule === 'after_done' ? str(v.last) || null : null,
           lead_days: Number(str(v.lead)) || 0, is_renewal: !!v.renewal,
-          ...(pets.has(str(v.person_id)) ? {} : { show_details: !!v.details }),
+          ...(health && str(v.details) !== 'auto' ? { show_details: str(v.details) === 'show' } : {}),
         });
         toast(t('upkeep.saved'));
         reload();
@@ -187,7 +187,7 @@ export function useUpkeepActions(reload: () => void) {
         const r = await post<{ created: number; skipped: number }>('/api/upkeep/templates/apply', {
           items, ...(health ? { person_id: ownerId || undefined } : { asset_id: str(v.asset_id) }),
         });
-        toast(r.skipped ? t('upkeep.tpl.toast_skipped', r) : t('upkeep.tpl.toast', r));
+        toast([t('upkeep.tpl.toast', { count: r.created }), ...(r.skipped ? [t('upkeep.tpl.skipped', { skipped: r.skipped, count: r.skipped })] : [])].join(', '));
         reload();
       },
     });

@@ -504,7 +504,8 @@ test('pet item shows details by default', async () => {
   assert.equal(off.data.item.show_details, 0);
   const items = await upkeep.provider.listTimedItems(env, await getSettings(env));
   assert.ok(items.some((i) => i.title === 'Thor: Rabies vaccine'));
-  assert.ok(items.some((i) => i.title === 'Cuidados do pet' || i.title === 'Pet care'));
+  assert.equal((await getSettings(env)).uiLanguage, 'en');
+  assert.ok(items.some((i) => i.title === 'Pet care'));
   const ana = await person();
   const h = await call('POST', '/api/upkeep/items', { area: 'health', person_id: ana.id, title: 'Dentist', schedule: 'once', next_due_date: addDays(today, 5) });
   assert.equal(h.data.item.show_details, 0);
@@ -520,6 +521,7 @@ test('pet templates are for pets only (400 on mismatch) and filtered by species'
   assert.equal((await call('POST', '/api/upkeep/templates/apply', { person_id: ana.id, items: [{ key: 'pet.dog.v10' }] })).status, 400);
   assert.equal((await call('POST', '/api/upkeep/templates/apply', { items: [{ key: 'pet.dog.v10' }] })).status, 400);
   assert.equal((await call('POST', '/api/upkeep/templates/apply', { person_id: thor.id, items: [{ key: 'health.dentist' }] })).status, 400);
+  assert.equal((await call('POST', '/api/upkeep/templates/apply', { person_id: thor.id, items: [{ key: 'pet.cat.v4' }] })).status, 400);
   const ok = await call('POST', '/api/upkeep/templates/apply', { person_id: thor.id, items: [{ key: 'pet.dog.flea' }, { key: 'pet.dog.v10' }] });
   assert.deepEqual(ok.data, { created: 2, skipped: 0 });
   const items = (await call('GET', '/api/upkeep/items?area=health')).data.items;
@@ -549,9 +551,9 @@ test('upkeep texts follow uiLanguage (provider, templates, nudges)', async () =>
   const car = await vehicle(49700);
   await setSetting(env, 'uiLanguage', 'pt-BR');
   await call('POST', '/api/upkeep/templates/apply', { asset_id: car.id, items: [{ key: 'car.brake_fluid' }] });
-  assert.equal((await call('GET', '/api/upkeep/items?area=car')).data.items[0].title, 'Fluido de freio');
+  assert.equal((await call('GET', '/api/upkeep/items?area=car')).data.items[0].title, 'Troca do fluido de freio');
   await call('POST', '/api/upkeep/items', { area: 'car', asset_id: car.id, title: 'Oil', schedule: 'after_done', interval_km: 10000, next_due_km: 50000 });
   const km = (await upkeep.nudgeProvider.listNudges(env, pt)).find((n) => n.kind === 'upkeep_km_due')!;
-  assert.equal(km.title, 'Oil está chegando');
-  assert.match(km.body ?? "", /vence aos 50000 km/);
+  assert.equal(km.title, 'Em breve: Oil');
+  assert.match(km.body ?? "", /vence aos 50\.000 km/);
 });
