@@ -494,7 +494,7 @@ Consumes Task 7 and `createSessionCookie` (Core v3). Produces:
 
 ---
 
-# v4 — Status: built v4.1 (2026-12-01)
+# v4 — Status: built v4.2 (2026-12-01)
 
 New features: the Sunday **weekly review** with a goal-first **weekly allowance**, **Month / Year in review**, **pets**
 (people with `kind = 'pet'`) in Gifts and the Health hub, a **Português** UI option and a per-device
@@ -714,7 +714,107 @@ Source of truth: `shared/types.ts`; the local duplicates (`*Out` in `worker/modu
 - `npm run check` = `tsc --noEmit && node scripts/check-i18n.ts app components && node --test …` (also
   `npm run check:i18n`). Login errors: a 401 shows the translated "Wrong password"; other API errors stay English.
 
+## v4.2 amendments (architect, 2026-12-01) — Apple Pay → app via the Shortcuts "Transaction" automation
+Frozen for Tasks 1–2 of `docs/superpowers/plans/2026-12-01-wallet-automation.md` (spec
+`docs/superpowers/specs/2026-12-01-wallet-automation-design.md`, approved by the user). Owner: calendar-sync-builder
+(Siri/Shortcuts brief) — `worker/integrations/shortcuts*.ts`, `app/shortcuts/**`, `lib/i18n/calendar.ts`,
+`worker/i18n/calendar.ts`, `tests/shortcuts*.test.ts`. No migration, no `shared/types.ts` change (the reply is the
+existing `ShortcutReply`), no `worker/index.ts` change, no new secret. No FinanceKit (native-only, not in Brazil).
+
+`worker/integrations/shortcuts-parse.ts` (pure, no I/O):
+```ts
+export type WalletAmount = { ok: true; minor: number } | { ok: false; reason: 'missing' | 'invalid' | 'zero' | 'foreign' };
+export function parseWalletAmount(input: unknown): WalletAmount;
+export function walletAccount(input: unknown): 'acc_card' | 'acc_main' | null;
+export function cleanWalletText(input: unknown, max: number): string | null;
+```
+- `parseWalletAmount` — BRL only, integer minor units, never float multiplication:
+  - number: not finite or negative → `invalid`; 0 → `zero`; otherwise `String(n)` must match `/^\d+(\.\d{1,2})?$/`
+    (else `invalid`: `1.234`, `0.001`, `1e+21`) and is then parsed (`45.9` → 4590, `1234.56` → 123456);
+  - string: trimmed; empty → `missing`; the raw string matching `/US\$|€|£|¥|(^|[^R])\$|\b(?!BRL\b)[A-Z]{3}\b/` →
+    `foreign` (any marker other than `R$`: `US$`, `$`, `€`, `£`, `¥`, or a 3-letter ISO code other than `BRL`); then
+    `BRL` is removed and the rest goes to `parseAmountToken` (a throw → `invalid`; 0 → `zero`): `"R$ 1.234,56"` (normal
+    or no-break space) → 123456, `"R$45.90"` → 4590, `"45,90"` → 4590, `"R$ 0,50"` → 50. The foreign check is
+    case-sensitive, exactly as the regex: a lower-case code (`"eur 5,00"`) is not `foreign` and fails parsing as
+    `invalid` instead (reply `calendar.wallet.invalid_amount`) — nothing is saved either way;
+  - any other type (absent, `null`, boolean, object) → `missing`.
+- `walletAccount` — the input is trimmed, lower-cased and accents are stripped first. `undefined`, `null` or `''` →
+  `'acc_card'` (the default); `credito` · `credit` · `card` · `cartao` → `'acc_card'`; `debito` · `debit` · `main` ·
+  `conta` → `'acc_main'` (so `Crédito`, `cartão`, `débito` match); anything else → `null`.
+- `cleanWalletText` — a non-string or an empty result → `null`; otherwise trimmed, inner whitespace collapsed to one
+  space, then `.slice(0, max)`. Merchant `max = 120`, card `max = 60`.
+
+`POST /api/siri/wallet` — `worker/integrations/shortcuts.ts`, `router.post('/api/siri/wallet', safe(wallet))`:
+- **Auth:** bearer only, like every `/api/siri/*` route (the existing branch in `worker/index.ts`, unchanged): a live
+  `api_tokens` key opens it, the session cookie never does, and the idle lock doesn't apply. No key, a revoked key or a
+  cookie alone → the existing `401` ShortcutReply `{ ok: false, speech, error }` (English).
+- **Body** (JSON object, ≤ 10 KB): `{ amount: string | number; merchant?: string; card?: string; account?: string }` —
+  `amount` as Shortcuts formats it (`"R$ 45,90"`, `"R$45.90"`, normal or no-break space) or a JSON number (`45.9`);
+  `merchant` = the Wallet merchant; `card` = the Wallet card name; `account` = `credito` | `debito` (the user makes one
+  automation per card and sets it).
+- **Checks, in order.** Each failure replies HTTP **200** with `ok: false` and saves nothing (only an unexpected
+  exception, caught by the shared `safe()`, replies non-200: the `HttpError` status or 500, with its generic English
+  speech):
+  1. body not a JSON object or over 10 KB → `calendar.wallet.bad_request`;
+  2. `parseWalletAmount` → `missing` / `invalid` / `zero` / `foreign` → `calendar.wallet.missing_amount` /
+     `invalid_amount` / `zero_amount` / `foreign` (the Wallet glitch "empty merchant, amount 0" ends here);
+  3. `walletAccount(account)` is `null` → `calendar.wallet.bad_account`;
+  4. the account row is missing or archived → `calendar.wallet.no_account`.
+- **Dedupe (automation retries), atomic:**
+  - The insert passes `linkedRef = applepay:<accountId>:<minor>:<sha256hex(payee ?? '')>:<floor(now_ms / 180000)>`
+    (`transactions.linked_ref` is UNIQUE). A unique-constraint hit → re-select that row and reply as a duplicate.
+  - Before inserting, a 180 s lookup still catches retries that cross a slot boundary: a row with the same
+    `account_id`, the same `amount_minor` (`-minor`), the same `COALESCE(payee, '')`, `note LIKE 'Apple Pay%'`,
+    `deleted_at IS NULL`, `date >= yesterday` (in `settings.timezone`) and `created_at` within the last 180 seconds.
+  - Duplicate reply: `ok: true`, `speech = tr(settings, 'calendar.wallet.duplicate', { amount, category })` for that row
+    (no allowance sentence), `data.duplicate = true`; nothing is inserted. The same purchase 4 minutes later is a
+    second row.
+  - Known limitation: two genuine identical purchases on the same account within the window are recorded once; the
+    duplicate reply tells the user to add the other one in the app.
+  - Accepted leftovers (QA): a soft-deleted row still holds its slot's `linked_ref`, so an identical purchase in the same
+    180 s slot replies as a duplicate (its `transaction_id` may point at the deleted row); two overlapping firings that
+    straddle a slot boundary can, rarely, save twice.
+- **Insert** with `finance.insertTransaction`: `amountMinor = -minor`; `payee = cleanWalletText(merchant, 120)` stored
+  verbatim, `null` when empty (`POSTO 7 IPIRANGA`, `99FOOD`, `PADARIA REAL`, `CASA DE CARNES` are kept as sent);
+  `categoryId = finance.guessCategory(env, payee ?? '', -minor)`; `date = todayIn(settings.timezone)`;
+  `note = 'Apple Pay · <card>'` with `card = cleanWalletText(card, 60)`, or `'Apple Pay'` without a card;
+  `linkedRef` as in Dedupe.
+- **Reply** (`ShortcutReply`; words in `settings.uiLanguage`, money via `speakMoney(minor, settings)` in `settings.locale`):
+  - `speech` = `tr(settings, 'calendar.wallet.saved', { amount: speakMoney(minor), category })`, where `category =
+    categoryLabel(settings, categoryId, name)`. Then, when `allowanceFor(env, settings, mondayOf(today))` has status
+    `ok`: left ≥ 0 → `' ' + tr(settings, 'calendar.wallet.left', { amount })`; left < 0 →
+    `' ' + tr(settings, 'calendar.wallet.over', { amount: |left| })`. Status `no_income` / `over_committed`, or a throw
+    from the allowance call → no extra sentence.
+  - `data` = `{ transaction_id: string; amount_minor: Minor /* -minor */; category_id: string; account_id: 'acc_card' |
+    'acc_main'; duplicate: boolean; left_minor?: Minor }` — `left_minor` is present **only when the allowance status is
+    `ok`** (never on a duplicate).
+- **Keys** (`worker/i18n/calendar.ts`, `en` + `pt`): `calendar.wallet.saved` (`{amount}`, `{category}`),
+  `calendar.wallet.duplicate` (`{amount}`, `{category}`),
+  `calendar.wallet.left` (`{amount}`), `calendar.wallet.over` (`{amount}`), `calendar.wallet.missing_amount`,
+  `calendar.wallet.invalid_amount`, `calendar.wallet.zero_amount`, `calendar.wallet.foreign`,
+  `calendar.wallet.bad_account`, `calendar.wallet.no_account`, `calendar.wallet.bad_request`. pt copy: saved
+  "Salvo: {amount} · {category}.", left "Ainda pode gastar {amount} nesta semana.", over "Passou {amount} do limite desta
+  semana.", duplicate "Já registrado há pouco: {amount} · {category}. Se foi outra compra, lance no app.",
+  zero_amount "O valor veio zerado; nada foi salvo.", foreign "Compra em outra moeda: lance manualmente no app.",
+  bad_account "Conta desconhecida: use credito ou debito.", no_account "Não encontrei essa conta no app.";
+  missing_amount / invalid_amount / bad_request short, natural pt (en equivalents in `en`).
+- **Exception to the v4 rule "Siri replies stay English":** `/api/siri/wallet` replies follow `settings.uiLanguage`
+  (the automation shows them as a notification). The other `/api/siri/*` replies, the `safe()` fallback and the `401`
+  key reply stay English.
+- **Screen** (Task 2): `app/shortcuts/page.tsx` gains an "Apple Pay (Carteira)" section with the plan's numbered
+  Shortcuts steps and notes; words via `useT()` (`calendar.*` keys in `lib/i18n/calendar.ts`); the URL and the field
+  names (`amount`, `merchant`, `card`, `account`, `credito`, `debito`) stay literal in `<code>`;
+  `node scripts/check-i18n.ts app/shortcuts` passes.
+- **Tests** (`tests/shortcuts-wallet.test.ts`): `wallet amounts`, `foreign currency is not saved`, `zero or missing
+  amount`, `merchant kept verbatim`, `account mapping`, `dedupe window`, `note and category`, `reply speech and
+  allowance`, `requires the Siri key`. Existing `/api/siri/expense` tests unchanged.
+
 ## Contract change log
+- v4.2 — `POST /api/siri/wallet` for the Shortcuts Apple Pay automation ("Transação" / "Carteira" on iOS 26): structured
+  body `{ amount, merchant?, card?, account? }`, BRL only (foreign currency not saved), `acc_card` by default, atomic
+  dedupe (`applepay:` linked_ref per 180 s slot + 180 s lookup, `calendar.wallet.duplicate` reply), note `Apple Pay · <card>`, `calendar.wallet.*` replies in the UI language with this week's allowance;
+  `parseWalletAmount`, `walletAccount`, `cleanWalletText` in `shortcuts-parse.ts`. No migration, no `shared/types.ts`
+  or `worker/index.ts` change.
 - v4.1 — Task 9 amendments above (`CategorySpend` rows with `category_id`, `budgets_over` objects, upkeep_done via
   `timedTitle`, `UpkeepTemplate.for` + templates filter, label helpers, review `register` opts, review wiring + deep
   links, nav / allowance-card / ui-language client helpers, check-i18n in `npm run check`).
