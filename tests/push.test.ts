@@ -464,6 +464,26 @@ test('stripMoney keeps words that merely start with a currency code', () => {
   assert.equal(stripMoney('Pay 50 Reais now'), 'Pay now');
 });
 
+for (const [lang, testTitle, today, fallback] of [['en', 'Notifications are on', 'Today', 'Reminder'], ['pt-BR', 'Notificações ativadas', 'Hoje', 'Lembrete']] as const) {
+  test(`push payload title follows uiLanguage (${lang})`, async () => {
+    const dev = newDevice();
+    await addDevice(dev);
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (u: string, i: RequestInit) => fetchImpl(u, i)) as typeof fetch;
+    try {
+      assert.equal((await api('PUT', '/api/settings', { uiLanguage: lang })).status, 200);
+      assert.equal((await api('POST', '/api/push/test')).status, 200);
+    } finally { globalThis.fetch = realFetch; }
+    assert.equal(JSON.parse(receive(sentTo[0]!.body, dev.ecdh, dev.auth)).title, testTitle);
+    sentTo.length = 0;
+    const deps = { providers: [provider(bill('2026-12-10', [-540], ''))], nudgeProviders: [], fetchImpl };
+    await dispatchNotifications(env, { ...settings, uiLanguage: lang }, deps, new Date('2026-12-10T12:00:00Z'));
+    const p = JSON.parse(receive(sentTo[0]!.body, dev.ecdh, dev.auth));
+    assert.equal(p.body, today);
+    assert.equal(p.title, fallback);
+  });
+}
+
 test('moving a reminder after its alert was sent alerts again at the new time, once', async () => {
   await addDevice(newDevice());
   const created = await api('POST', '/api/reminders', { title: 'Call dentist', date: '2026-12-10', time: '15:00' });
