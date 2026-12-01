@@ -6,6 +6,11 @@
 //   every encryption uses a fresh random 96-bit IV; additional data binds each blob to its role
 
 import type { PrfEntry, VaultDoc, VaultMeta } from '../shared/types.ts';
+import { translate } from './i18n/index.ts';
+import { dateLanguage } from './format.ts';
+
+// User-facing error texts follow the UI language the app shell set.
+const msg = (key: string): string => translate(dateLanguage(), key);
 
 const subtle = globalThis.crypto.subtle;
 const enc = new TextEncoder(), dec = new TextDecoder();
@@ -47,7 +52,7 @@ async function deriveMaster(passphrase: string, salt: Uint8Array<ArrayBuffer>, i
 
 /** First-time setup: returns what the server stores (salt + an encrypted check value). */
 export async function createVault(passphrase: string, iterations = ITERATIONS): Promise<{ setup: VaultSetupValues; key: CryptoKey }> {
-  if (typeof passphrase !== 'string' || passphrase.length < 10) throw new Error('Use a passphrase of at least 10 characters');
+  if (typeof passphrase !== 'string' || passphrase.length < 10) throw new Error(msg('vault.crypto.short'));
   const salt = globalThis.crypto.getRandomValues(new Uint8Array(16));
   const key = await deriveMaster(passphrase, salt, iterations);
   const checkIv = newIv();
@@ -57,13 +62,13 @@ export async function createVault(passphrase: string, iterations = ITERATIONS): 
 
 /** Unlock with the passphrase; throws if it is wrong. */
 export async function unlockVault(passphrase: string, setup: { salt?: string; iterations?: string | number; check_iv?: string; check_ct?: string }): Promise<CryptoKey> {
-  if (!setup.salt || !setup.iterations || !setup.check_iv || !setup.check_ct) throw new Error('Vault is not set up');
+  if (!setup.salt || !setup.iterations || !setup.check_iv || !setup.check_ct) throw new Error(msg('vault.crypto.not_setup'));
   const key = await deriveMaster(passphrase, fromB64(setup.salt), Number(setup.iterations));
   try {
     const pt = await subtle.decrypt({ name: 'AES-GCM', iv: fromB64(setup.check_iv), additionalData: aad('check') }, key, fromB64(setup.check_ct));
     if (dec.decode(pt) !== CHECK) throw new Error('mismatch');
   } catch {
-    throw new Error('Wrong passphrase');
+    throw new Error(msg('vault.crypto.wrong'));
   }
   return key;
 }
@@ -110,7 +115,7 @@ export async function decryptMeta(master: CryptoKey, doc: DocKeys): Promise<Vaul
 }
 
 export async function decryptFile(master: CryptoKey, doc: DocKeys, cipherBytes: Uint8Array<ArrayBuffer>): Promise<ArrayBuffer> {
-  if (!doc.file_iv) throw new Error('This document has no file');
+  if (!doc.file_iv) throw new Error(msg('vault.crypto.no_file'));
   const dataKey = await unwrapDataKey(master, doc);
   return subtle.decrypt({ name: 'AES-GCM', iv: fromB64(doc.file_iv), additionalData: aad('file') }, dataKey, cipherBytes);
 }
@@ -128,7 +133,7 @@ const prfAad = (vaultSalt: string, credentialId: string): Uint8Array<ArrayBuffer
 
 /** The raw 256-bit master key bits (callers must `fill(0)` them after use). Throws "Wrong passphrase". */
 export async function deriveMasterBits(passphrase: string, setup: { salt?: string; iterations?: string | number; check_iv?: string; check_ct?: string }): Promise<Uint8Array<ArrayBuffer>> {
-  if (!setup.salt || !setup.iterations || !setup.check_iv || !setup.check_ct) throw new Error('Vault is not set up');
+  if (!setup.salt || !setup.iterations || !setup.check_iv || !setup.check_ct) throw new Error(msg('vault.crypto.not_setup'));
   const base = await subtle.importKey('raw', enc.encode(passphrase.normalize('NFKC')), 'PBKDF2', false, ['deriveBits']);
   const bits = new Uint8Array(await subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: fromB64(setup.salt), iterations: Number(setup.iterations) }, base, 256));
   try {
@@ -137,7 +142,7 @@ export async function deriveMasterBits(passphrase: string, setup: { salt?: strin
     if (dec.decode(pt) !== CHECK) throw new Error('mismatch');
   } catch {
     bits.fill(0);
-    throw new Error('Wrong passphrase');
+    throw new Error(msg('vault.crypto.wrong'));
   }
   return bits;
 }
@@ -169,7 +174,7 @@ export async function verifyMasterKey(key: CryptoKey, setup: { check_iv?: string
     const pt = await subtle.decrypt({ name: 'AES-GCM', iv: fromB64(setup.check_iv), additionalData: aad('check') }, key, fromB64(setup.check_ct));
     if (dec.decode(pt) !== CHECK) throw new Error('mismatch');
   } catch {
-    throw new Error('Face ID could not unlock the vault');
+    throw new Error(msg('vault.crypto.face_failed'));
   }
 }
 
@@ -181,7 +186,7 @@ export async function unwrapWithPrf(entry: PrfEntry, prfOutput: ArrayBuffer, vau
     bits = new Uint8Array(await subtle.decrypt({ name: 'AES-GCM', iv: fromB64(entry.iv), additionalData: prfAad(vaultSalt, entry.credential_id) }, key, fromB64(entry.wrapped)));
     return await importMasterKey(bits);
   } catch {
-    throw new Error('Face ID could not unlock the vault');
+    throw new Error(msg('vault.crypto.face_failed'));
   } finally {
     bits?.fill(0);
   }
