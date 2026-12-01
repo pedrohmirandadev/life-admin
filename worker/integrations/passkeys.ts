@@ -145,9 +145,9 @@ export function register(router: Router): void {
         expectedChallenge: challenge, expectedOrigins: origins(env, url), rpId: url.hostname,
       });
     } catch (e) {
-      throw badRequest(`Face ID setup failed: ${e instanceof Error ? e.message : 'invalid response'}`);
+      throw badRequest(tr(settings, 'vault.pk.failed', { detail: e instanceof Error ? e.message : 'invalid response' }));
     }
-    if (v.credentialId !== credId) throw badRequest('Face ID setup failed: credential mismatch');
+    if (v.credentialId !== credId) throw badRequest(tr(settings, 'vault.pk.failed', { detail: 'credential mismatch' }));
     if (await first(env, 'SELECT id FROM passkeys WHERE credential_id = ?', v.credentialId)) throw new HttpError(409, tr(settings, 'vault.pk.duplicate'));
     const row: PasskeyRow = {
       id: newId(), credential_id: v.credentialId, public_key_jwk: JSON.stringify(v.jwk), alg: v.alg, sign_count: v.signCount,

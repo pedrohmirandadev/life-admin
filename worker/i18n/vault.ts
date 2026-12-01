@@ -27,6 +27,7 @@ export const en = {
   'vault.title_renewal': 'Start {type} renewal{who}',
   'vault.pk.expired': 'This Face ID setup expired — try again',
   'vault.pk.duplicate': 'This passkey is already added',
+  'vault.pk.failed': 'Face ID setup failed: {detail}',
 } as const;
 
 export const pt: Record<keyof typeof en, string> = {
@@ -37,8 +38,8 @@ export const pt: Record<keyof typeof en, string> = {
   'vault.type.insurance': 'Apólice de seguro',
   'vault.type.vehicle': 'Documento do veículo (CRLV)',
   'vault.type.warranty': 'Garantia',
-  'vault.type.contract': 'Contrato / aluguel',
-  'vault.type.receipt': 'Comprovante',
+  'vault.type.contract': 'Contrato / locação',
+  'vault.type.receipt': 'Nota fiscal / recibo',
   'vault.type.other': 'Documento',
   'vault.type_lc.passport': 'passaporte',
   'vault.type_lc.national_id': 'RG',
@@ -47,11 +48,12 @@ export const pt: Record<keyof typeof en, string> = {
   'vault.type_lc.insurance': 'apólice de seguro',
   'vault.type_lc.vehicle': 'documento do veículo',
   'vault.type_lc.warranty': 'garantia',
-  'vault.type_lc.contract': 'contrato / aluguel',
-  'vault.type_lc.receipt': 'comprovante',
+  'vault.type_lc.contract': 'contrato / locação',
+  'vault.type_lc.receipt': 'nota fiscal / recibo',
   'vault.type_lc.other': 'documento',
   'vault.title_expires': '{type} vence{who}',
   'vault.title_renewal': 'Começar a renovar {type}{who}',
   'vault.pk.expired': 'Esta configuração do Face ID expirou — tente novamente',
   'vault.pk.duplicate': 'Esta chave de acesso já foi adicionada',
+  'vault.pk.failed': 'Falha ao configurar o Face ID: {detail}',
 };
