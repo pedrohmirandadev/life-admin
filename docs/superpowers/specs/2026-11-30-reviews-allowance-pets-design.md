@@ -267,7 +267,7 @@ Returns `WeekReview`:
 | Builder | Owns |
 |---|---|
 | review-builder (new agent, finance-builder style) | `worker/modules/review*.ts`, `app/review/**`, `tests/review*.test.ts`, the review part of `migrations/0010_v4.sql` (or `0010_review.sql`) |
-| upkeep-builder | pet templates, the `treatment` health kind, pet grouping in `app/upkeep/**`, tests |
+| upkeep-builder | pet templates, pet generic title, pet grouping in `app/upkeep/**`, tests |
 | gifts-builder | `people.kind`/`species` in the people API and gift screens, the 🐾 badge, "This is a pet", tests |
 | architect | contract v4, shared types, settings, migration numbering, index wiring, Home allowance card, More row, finance-insights export of `alreadyMatched` (agreed with finance-builder) |
 
