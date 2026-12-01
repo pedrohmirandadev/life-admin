@@ -100,6 +100,8 @@ v3 built (CONTRACTS.md "v3" + "v3.1", plan `docs/superpowers/plans/2026-11-30-up
 (Home & Car, Health with private calendar titles, Renewals view, Home "Due soon"), Watchlist (TMDB, `TMDB_API_KEY`
 secret), Face ID passkeys (login + PRF vault unlock), idle app lock. Still to verify on a real iPhone: Face ID
 login/unlock, vault PRF, push deep links.
-**v4 in progress** (CONTRACTS.md "v4", plan `docs/superpowers/plans/2026-12-01-reviews-allowance-pets-i18n.md`):
-Task 0 done (contract, settings, migration 0010, i18n + theme infrastructure, Settings → Appearance/Language);
-Tasks 1–8 (review, pets, translations) and Task 9 (integration) to do.
+**v4 built** (CONTRACTS.md "v4" + "v4.1", plan `docs/superpowers/plans/2026-12-01-reviews-allowance-pets-i18n.md`): weekly
+review + allowance (Home card, Sunday push, Month/Year in review), pets in Gifts and the Health hub, Português UI (screens,
+pushes, calendar titles; `check-i18n` is part of `npm run check`), System/Light/Dark appearance per device. Still to verify
+on a real iPhone: Face ID login/unlock, vault PRF, push deep links (incl. review pushes → `/review`), no theme flash in the
+installed app, login screen in the last language used.
