@@ -8,10 +8,11 @@ export const templateNeedsDate = (t: UpkeepTemplate): boolean =>
 /** Ticked by default only when nothing more is needed from the user. */
 export const templateDefaultChecked = (t: UpkeepTemplate): boolean => !templateNeedsDate(t);
 
-export function templateDateLabel(t: UpkeepTemplate): string {
-  if (t.is_renewal === 1) return `${t.title}: expiry / renewal date (required)`;
-  if (t.schedule === 'after_done') return `${t.title}: last done (optional)`;
-  return `${t.title}: due date (${templateNeedsDate(t) ? 'required' : 'optional'})`;
+/** `title` is the translated template title; `t` the client translate function. */
+export function templateDateLabel(tpl: UpkeepTemplate, title: string, t: (key: string, vars?: Record<string, string | number>) => string): string {
+  if (tpl.is_renewal === 1) return t('upkeep.tpl.date_renewal', { title });
+  if (tpl.schedule === 'after_done') return t('upkeep.tpl.date_last', { title });
+  return t(templateNeedsDate(tpl) ? 'upkeep.tpl.date_required' : 'upkeep.tpl.date_optional', { title });
 }
 
 /** Checklist state to the `items` array of POST /api/upkeep/templates/apply. */

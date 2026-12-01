@@ -5,9 +5,9 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { get } from '../../lib/api';
 import { fmtDate } from '../../lib/format';
 import type { Person, UpkeepAsset, UpkeepItemView } from '../../shared/types';
-import { useApp } from '../../components/app-context';
+import { useApp, useT } from '../../components/app-context';
 import { Empty, ErrorCard, Group, Loading, PageHeader, Row, Section, Segmented, useLoad } from '../../components/ui';
-import { AREA_LABEL, dueText, fmtKm, lastDoneText, StatusPill, useUpkeepActions } from './shared';
+import { areaLabel, dueText, fmtKm, lastDoneText, orderPeople, ownerName, StatusPill, useUpkeepActions } from './shared';
 
 type Area = 'home' | 'car' | 'health';
 const AREAS: Area[] = ['home', 'car', 'health'];
@@ -16,6 +16,7 @@ function UpkeepHub() {
   const params = useSearchParams();
   const router = useRouter();
   const { today, settings } = useApp();
+  const t = useT();
   const raw = params?.get('area') ?? '';
   const area: Area = (AREAS as string[]).includes(raw) ? (raw as Area) : 'home';
   const { data, error, reload } = useLoad(async () => {
@@ -30,10 +31,10 @@ function UpkeepHub() {
 
   const header = (
     <>
-      <PageHeader title="Upkeep" subtitle="Home · Car · Health"
-        action={data ? <button className="ghost" onClick={() => act.addItem(area, data.assets, data.people)}>+ Add</button> : undefined} />
+      <PageHeader title={t('upkeep.title')} subtitle={t('upkeep.subtitle')}
+        action={data ? <button className="ghost" onClick={() => act.addItem(area, data.assets, data.people)}>{t('upkeep.add')}</button> : undefined} />
       <Segmented<Area> value={area} onChange={(a) => router.replace(`/upkeep?area=${a}`)}
-        options={AREAS.map((a) => ({ value: a, label: AREA_LABEL[a] }))} />
+        options={AREAS.map((a) => ({ value: a, label: areaLabel(a, t) }))} />
     </>
   );
   if (error) return <>{header}<ErrorCard error={error} retry={reload} /></>;
@@ -42,9 +43,9 @@ function UpkeepHub() {
   const open = (i: UpkeepItemView): void => router.push(`/upkeep/item?id=${encodeURIComponent(i.id)}`);
 
   const itemRow = (i: UpkeepItemView, vehicle: boolean) => (
-    <Row key={i.id} title={i.title} sub={`${dueText(i, today, settings.locale)} · ${lastDoneText(i)}`} value={<StatusPill status={i.status} />} onClick={() => open(i)}>
+    <Row key={i.id} title={i.title} sub={`${dueText(i, today, settings.locale, t)} · ${lastDoneText(i, t)}`} value={<StatusPill status={i.status} />} onClick={() => open(i)}>
       <div className="actions">
-        <button className="secondary" onClick={() => act.done(i, vehicle)}>Done</button>
+        <button className="secondary" onClick={() => act.done(i, vehicle)}>{t('upkeep.done')}</button>
       </div>
     </Row>
   );
@@ -52,14 +53,14 @@ function UpkeepHub() {
   const empty = data.items.length === 0;
   const startTemplates = (
     <Group>
-      <Row title="Start from templates" sub="Common things to keep up with, ready to tick off" chevron onClick={() => { void act.templates(area, data.assets, data.people); }} />
+      <Row title={t('upkeep.templates.start')} sub={t('upkeep.templates.sub')} chevron onClick={() => { void act.templates(area, data.assets); }} />
     </Group>
   );
 
   let body;
   if (area === 'health') {
-    const groups: { key: string; name: string; items: UpkeepItemView[] }[] = [{ key: 'me', name: 'Me', items: data.items.filter((i) => !i.person_id) }];
-    for (const p of data.people) groups.push({ key: p.id, name: p.name, items: data.items.filter((i) => i.person_id === p.id) });
+    const groups: { key: string; name: string; items: UpkeepItemView[] }[] = [{ key: 'me', name: t('upkeep.me'), items: data.items.filter((i) => !i.person_id) }];
+    for (const p of orderPeople(data.people)) groups.push({ key: p.id, name: ownerName(p), items: data.items.filter((i) => i.person_id === p.id) });
     body = (
       <>
         {groups.filter((g) => g.items.length).map((g) => (
@@ -68,7 +69,14 @@ function UpkeepHub() {
             <Group>{g.items.map((i) => itemRow(i, false))}</Group>
           </div>
         ))}
-        {empty && <Group><Empty>No health items yet. Appointments, vaccines and prescriptions show generic text in your calendar unless you choose otherwise.</Empty></Group>}
+        {empty && <Group><Empty>{t('upkeep.health.empty')}</Empty></Group>}
+        <Section title={t('upkeep.templates.start')} />
+        <Group>
+          <Row title={t('upkeep.me')} chevron onClick={() => { void act.templates('health', data.assets, ''); }} />
+          {orderPeople(data.people).map((p) => (
+            <Row key={p.id} title={ownerName(p)} chevron onClick={() => { void act.templates('health', data.assets, p.id); }} />
+          ))}
+        </Group>
       </>
     );
   } else {
@@ -84,19 +92,19 @@ function UpkeepHub() {
               <Section title={a.plate ? `${a.name} · ${a.plate}` : a.name} />
               <Group>
                 {vehicle && (
-                  <Row title="Odometer" sub={a.odometer_on ? `Read on ${fmtDate(a.odometer_on, { day: 'numeric', month: 'short' })}` : 'No reading yet'}
+                  <Row title={t('upkeep.odometer')} sub={a.odometer_on ? t('upkeep.odometer.read_on', { date: fmtDate(a.odometer_on, { day: 'numeric', month: 'short' }) }) : t('upkeep.odometer.none')}
                     value={a.odometer_km !== null ? fmtKm(a.odometer_km, settings.locale) : '—'} onClick={() => act.updateOdometer(a)} />
                 )}
                 {mine.map((i) => itemRow(i, vehicle))}
-                {!mine.length && <Empty>Nothing here yet.</Empty>}
+                {!mine.length && <Empty>{t('upkeep.nothing_here')}</Empty>}
               </Group>
             </div>
           );
         })}
-        {loose.length > 0 && <><Section title="Other" /><Group>{loose.map((i) => itemRow(i, false))}</Group></>}
-        {!data.assets.length && <Group><Empty>{vehicle ? 'Add your car to track oil changes, IPVA and insurance.' : 'Add your home to track filters, pest control and insurance.'}</Empty></Group>}
+        {loose.length > 0 && <><Section title={t('upkeep.other')} /><Group>{loose.map((i) => itemRow(i, false))}</Group></>}
+        {!data.assets.length && <Group><Empty>{vehicle ? t('upkeep.empty.car') : t('upkeep.empty.home')}</Empty></Group>}
         <Group>
-          <Row title={vehicle ? 'Add a vehicle' : 'Add a home'} chevron onClick={() => act.addAsset(vehicle ? 'vehicle' : 'home')} />
+          <Row title={vehicle ? t('upkeep.add_vehicle') : t('upkeep.add_home')} chevron onClick={() => act.addAsset(vehicle ? 'vehicle' : 'home')} />
         </Group>
       </>
     );
@@ -105,9 +113,9 @@ function UpkeepHub() {
   return (
     <>
       {header}
-      {empty && startTemplates}
+      {empty && area !== 'health' && startTemplates}
       {body}
-      {!empty && <div className="actions"><button className="secondary full" onClick={() => { void act.templates(area, data.assets, data.people); }}>Start from templates</button></div>}
+      {!empty && area !== 'health' && <div className="actions"><button className="secondary full" onClick={() => { void act.templates(area, data.assets); }}>{t('upkeep.templates.start')}</button></div>}
     </>
   );
 }

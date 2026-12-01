@@ -2,7 +2,8 @@
 
 import { addDays, addMonthsClamp, isValidDate } from '../core/dates.ts';
 import { expand, parseRRule } from '../core/recurrence.ts';
-import type { DueStatus, HealthKind, ISODate, UpkeepArea, UpkeepItem, UpkeepSchedule } from '../../shared/types.ts';
+import { tr } from '../core/i18n.ts';
+import type { DueStatus, HealthKind, ISODate, Settings, UpkeepArea, UpkeepItem, UpkeepSchedule } from '../../shared/types.ts';
 
 /** Within this many km of the limit an item counts as "due soon". */
 export const KM_SOON = 500;
@@ -48,13 +49,20 @@ export const GENERIC_HEALTH_TITLES: Record<HealthKind | 'none', string> = {
   none: 'Health reminder',
 };
 
-/** Title for calendar / push. Health items are generic unless the user opted in; the real title is never the fallback. */
+/**
+ * Title for calendar / push. Health items are generic unless the user opted in; the real title is never the fallback.
+ * A pet's items say "Pet care" when private; with details: "<pet>: <title>" for pets, "<title> — <person>" for people.
+ */
 export function timedTitle(
   item: Pick<UpkeepItem, 'area' | 'title' | 'health_kind' | 'show_details'>,
-  personName: string | null,
+  owner: { name: string; kind: 'person' | 'pet' } | null,
+  settings: Pick<Settings, 'uiLanguage'>,
 ): string {
-  if (item.area === 'health' && !item.show_details) return GENERIC_HEALTH_TITLES[item.health_kind ?? 'none'];
-  return item.show_details && personName ? `${item.title} — ${personName}` : item.title;
+  if (item.area === 'health' && !item.show_details) {
+    return tr(settings, owner?.kind === 'pet' ? 'upkeep.generic.pet' : `upkeep.generic.${item.health_kind ?? 'none'}`);
+  }
+  if (item.show_details && owner) return owner.kind === 'pet' ? `${owner.name}: ${item.title}` : `${item.title} — ${owner.name}`;
+  return item.title;
 }
 
 export interface ItemFields {
