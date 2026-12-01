@@ -5,7 +5,7 @@ import { get, post, put } from '../../lib/api';
 import { fmtDate, fmtMonth } from '../../lib/format';
 import { parseMoney } from '../../lib/money';
 import type { GoalWithPlan, HousePlan, HouseScenario, HouseSimulation, LoanSummary, RateInfo } from '../../shared/types';
-import { useApp } from '../../components/app-context';
+import { useApp, useT } from '../../components/app-context';
 import { str } from '../../components/FormDialog';
 import { useGoalForm } from '../../components/goal-form';
 import {
@@ -25,18 +25,19 @@ const tryMoney = (s: string): number | null => { try { return parseMoney(s); } c
 
 function LoanCard({ title, loan, chosen, incomeShare, maxShare }: { title: string; loan: LoanSummary; chosen: boolean; incomeShare: number | null; maxShare: number }) {
   const m = useMoney();
+  const t = useT();
   return (
     <div className="card">
       <div className="row" style={{ alignItems: 'center', justifyContent: 'space-between' }}>
-        <h2>{title}</h2>{chosen && <Chip tone="good">Your choice</Chip>}
+        <h2>{title}</h2>{chosen && <Chip tone="good">{t('money.your_choice')}</Chip>}
       </div>
-      <div className="stat"><div className="label">First installment</div><div className="value">{m.money(loan.first_installment_minor)}</div></div>
+      <div className="stat"><div className="label">{t('money.first_installment')}</div><div className="value">{m.money(loan.first_installment_minor)}</div></div>
       {chosen && incomeShare !== null && (
-        <p className={`small ${incomeShare > maxShare ? 'bad' : 'muted'}`}>{Math.round(incomeShare * 100)}% of your income</p>
+        <p className={`small ${incomeShare > maxShare ? 'bad' : 'muted'}`}>{t('money.pct_of_income', { percent: Math.round(incomeShare * 100) })}</p>
       )}
       <div className="stats">
-        <div><div className="label">Last installment</div><div className="value">{m.short(loan.last_installment_minor)}</div></div>
-        <div><div className="label">Total interest</div><div className="value">{m.short(loan.total_interest_minor)}</div></div>
+        <div><div className="label">{t('money.last_installment')}</div><div className="value">{m.short(loan.last_installment_minor)}</div></div>
+        <div><div className="label">{t('money.total_interest')}</div><div className="value">{m.short(loan.total_interest_minor)}</div></div>
       </div>
     </div>
   );
@@ -44,6 +45,7 @@ function LoanCard({ title, loan, chosen, incomeShare, maxShare }: { title: strin
 
 function Simulator({ data, onSaved }: { data: HouseData; onSaved: () => void }) {
   const m = useMoney();
+  const t = useT();
   const { toast } = useApp();
   const { plan, scenarios, goal } = data;
   const startPrice = plan.price_minor ?? scenarios[0]?.max_price_minor ?? 0;
@@ -74,60 +76,60 @@ function Simulator({ data, onSaved }: { data: HouseData; onSaved: () => void }) 
   useEffect(() => {
     const mine = ++seq.current; // also cancels any in-flight request when the input is no longer valid
     if (!body) return;
-    const t = setTimeout(() => {
+    const timer = setTimeout(() => {
       post<{ simulation: HouseSimulation | null }>('/api/house/simulate', body)
         .then((r) => { if (mine === seq.current) { setSim(r.simulation); setErr(null); } })
-        .catch((e: unknown) => { if (mine === seq.current) setErr(e instanceof Error ? e.message : 'Could not simulate'); });
+        .catch((e: unknown) => { if (mine === seq.current) setErr(e instanceof Error ? e.message : t('money.err_simulate')); });
     }, 300);
-    return () => clearTimeout(t);
+    return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
 
   async function save(): Promise<void> {
     if (!body) return;
-    try { await put('/api/house', body); toast('House plan saved'); onSaved(); } catch (e) { toast(e instanceof Error ? e.message : 'Could not save', 'bad'); }
+    try { await put('/api/house', body); toast(t('money.house_plan_saved')); onSaved(); } catch (e) { toast(e instanceof Error ? e.message : t('money.err_save'), 'bad'); }
   }
 
   const maxShare = Number(plan.max_income_share);
   return (
     <>
       <div className="card">
-        <label className="field"><span>House price</span>
+        <label className="field"><span>{t('money.house_price')}</span>
           <input inputMode="decimal" value={price} onChange={(e) => setPrice(e.target.value)} placeholder="400.000,00" /></label>
-        <label className="field"><span>Purchase month</span>
+        <label className="field"><span>{t('money.purchase_month')}</span>
           <input type="month" value={month} onChange={(e) => setMonth(e.target.value)} /></label>
         <Segmented value={system} onChange={setSystem} options={[{ value: 'sac', label: 'SAC' }, { value: 'price', label: 'Price' }]} />
-        <label className="field"><span>Loan rate (% a year)</span>
+        <label className="field"><span>{t('money.loan_rate')}</span>
           <input inputMode="decimal" value={rate} onChange={(e) => setRate(e.target.value)} /></label>
-        <label className="field"><span>Loan term (years)</span>
+        <label className="field"><span>{t('money.loan_term')}</span>
           <input inputMode="numeric" value={years} onChange={(e) => setYears(e.target.value)} /></label>
-        <label className="field"><span>Gross monthly income</span>
+        <label className="field"><span>{t('money.gross_income')}</span>
           <input inputMode="decimal" value={income} onChange={(e) => setIncome(e.target.value)} placeholder="12.000,00" /></label>
-        <label className="field row"><span>Use FGTS for the down payment</span>
+        <label className="field row"><span>{t('money.use_fgts')}</span>
           <input type="checkbox" className="check" checked={useFgts} onChange={(e) => setUseFgts(e.target.checked)} /></label>
-        {!valid && <p className="small bad">Check the numbers above.</p>}
+        {!valid && <p className="small bad">{t('money.check_numbers')}</p>}
         {err && <p className="small bad">{err}</p>}
-        <div className="actions"><button className="secondary small" disabled={!valid} onClick={save}>Save as my plan</button></div>
+        <div className="actions"><button className="secondary small" disabled={!valid} onClick={save}>{t('money.save_plan')}</button></div>
       </div>
 
       {sim && (
         <>
           <div className="card">
-            <h2>{sim.ok ? 'Fits the usual bank rules' : 'Not there yet'}</h2>
+            <h2>{sim.ok ? t('money.fits_rules') : t('money.not_there_yet')}</h2>
             {sim.problems.map((p) => <p key={p} className="small bad">{p}</p>)}
             <Group>
-              <Row title="Fund at purchase" sub={fmtMonth(sim.purchase_month)} value={m.money(sim.fund_at_purchase_minor)} />
-              <Row title={`FGTS at purchase${useFgts ? '' : ' (not used)'}`} sub="Estimate, grown at 3% a year" value={m.money(sim.fgts_at_purchase_minor)} />
-              <Row title="Closing costs" sub="Taxes and registry" value={`− ${m.money(sim.closing_costs_minor)}`} />
-              <Row title="Down payment" sub={`${Math.round(sim.down_share * 100)}% of the price`} value={m.money(sim.down_payment_minor)} />
-              <Row title="Loan" sub={`${sim.months} months`} value={m.money(sim.loan_minor)} />
+              <Row title={t('money.fund_at_purchase')} sub={fmtMonth(sim.purchase_month)} value={m.money(sim.fund_at_purchase_minor)} />
+              <Row title={useFgts ? t('money.fgts_at_purchase') : t('money.fgts_at_purchase_unused')} sub={t('money.fgts_grown')} value={m.money(sim.fgts_at_purchase_minor)} />
+              <Row title={t('money.closing_costs')} sub={t('money.taxes_registry')} value={`− ${m.money(sim.closing_costs_minor)}`} />
+              <Row title={t('money.down_payment')} sub={t('money.pct_of_price', { percent: Math.round(sim.down_share * 100) })} value={m.money(sim.down_payment_minor)} />
+              <Row title={t('money.loan')} sub={t('money.months_n', { n: sim.months })} value={m.money(sim.loan_minor)} />
             </Group>
           </div>
           <Columns>
-            <LoanCard title="SAC" loan={sim.sac} chosen={system === 'sac'} incomeShare={system === 'sac' ? sim.income_share : null} maxShare={maxShare} />
-            <LoanCard title="Price" loan={sim.price} chosen={system === 'price'} incomeShare={system === 'price' ? sim.income_share : null} maxShare={maxShare} />
+            <LoanCard title={t('money.sac')} loan={sim.sac} chosen={system === 'sac'} incomeShare={system === 'sac' ? sim.income_share : null} maxShare={maxShare} />
+            <LoanCard title={t('money.price_table')} loan={sim.price} chosen={system === 'price'} incomeShare={system === 'price' ? sim.income_share : null} maxShare={maxShare} />
           </Columns>
-          <p className="muted small">SAC starts higher and falls every month; Price stays the same. Estimates only: the bank sets the real rate and rules.</p>
+          <p className="muted small">{t('money.sac_price_note')}</p>
         </>
       )}
     </>
@@ -136,80 +138,84 @@ function Simulator({ data, onSaved }: { data: HouseData; onSaved: () => void }) 
 
 function CdiLine({ goal, cdi, onRefreshed }: { goal: GoalWithPlan; cdi: RateInfo | null; onRefreshed: () => void }) {
   const { toast } = useApp();
+  const t = useT();
   const p = goal.plan;
   const monthly = (Number(p.monthly_return_used ?? goal.monthly_return) * 100).toFixed(2).replace('.', ',');
   let text: string;
   if (p.rate_source === 'cdi' && cdi) {
-    text = `${Math.round(Number(goal.cdi_percent) * 100)}% of CDI ≈ ${monthly}% a month${goal.tax_mode === 'exempt' ? ', tax-exempt' : ' after tax'} — estimate, updated ${fmtDate(cdi.date, { day: 'numeric', month: 'short' })}`;
+    text = t('money.cdi_line', { percent: Math.round(Number(goal.cdi_percent) * 100), monthly, tax: goal.tax_mode === 'exempt' ? t('money.tax_exempt_short') : t('money.after_tax'), date: fmtDate(cdi.date, { day: 'numeric', month: 'short' }) });
   } else if (p.rate_source === 'cdi_unavailable') {
-    text = `CDI rate not available yet; using your fixed estimate of ${monthly}% a month — estimate`;
+    text = t('money.cdi_unavailable', { monthly });
   } else {
-    text = `Fixed estimate of ${monthly}% a month — not a guarantee`;
+    text = t('money.fixed_estimate', { monthly });
   }
   return (
     <p className="muted small">
       {text}{' '}
       <button className="ghost small" onClick={async () => {
-        try { await post('/api/rates/refresh', {}); onRefreshed(); } catch (e) { toast(e instanceof Error ? e.message : 'Could not refresh', 'bad'); }
-      }}>Refresh</button>
+        try { await post('/api/rates/refresh', {}); onRefreshed(); } catch (e) { toast(e instanceof Error ? e.message : t('money.err_refresh'), 'bad'); }
+      }}>{t('money.refresh')}</button>
     </p>
   );
 }
 
 function Fgts({ plan, onSaved }: { plan: HousePlan; onSaved: () => void }) {
   const m = useMoney();
+  const t = useT();
   const { openForm, toast } = useApp();
   const edit = (): void => openForm({
     title: 'FGTS',
-    intro: 'Check the balance in the FGTS app. It is grown at about 3% a year plus your monthly deposit (usually 8% of gross salary). An estimate.',
+    intro: t('money.fgts_intro'),
     fields: [
-      { name: 'balance', label: 'Balance today', value: m.input(plan.fgts_balance_minor), inputMode: 'decimal', required: true },
-      { name: 'monthly', label: 'Monthly deposit from your employer', value: m.input(plan.fgts_monthly_minor), inputMode: 'decimal' },
+      { name: 'balance', label: t('money.balance_today'), value: m.input(plan.fgts_balance_minor), inputMode: 'decimal', required: true },
+      { name: 'monthly', label: t('money.fgts_monthly_label'), value: m.input(plan.fgts_monthly_minor), inputMode: 'decimal' },
     ],
     onSubmit: async (v) => {
       await put('/api/house', {
         fgts_balance_minor: parseMoney(v.balance), fgts_monthly_minor: str(v.monthly) ? parseMoney(v.monthly) : 0,
       });
-      toast('FGTS updated');
+      toast(t('money.fgts_updated'));
       onSaved();
     },
   });
   return (
     <Group>
-      <Row icon="money" color="var(--blue)" title="FGTS balance" sub={plan.fgts_balance_date ? `As of ${fmtDate(plan.fgts_balance_date, { day: 'numeric', month: 'short', year: 'numeric' })}` : 'Not set yet'}
+      <Row icon="money" color="var(--blue)" title={t('money.fgts_balance')} sub={plan.fgts_balance_date ? t('money.as_of', { date: fmtDate(plan.fgts_balance_date, { day: 'numeric', month: 'short', year: 'numeric' }) }) : t('money.not_set_yet')}
         value={m.money(plan.fgts_balance_minor)} onClick={edit} />
-      <Row title="Monthly deposit" sub="Paid by your employer" value={m.money(plan.fgts_monthly_minor)} onClick={edit} />
+      <Row title={t('money.monthly_deposit')} sub={t('money.paid_by_employer')} value={m.money(plan.fgts_monthly_minor)} onClick={edit} />
     </Group>
   );
 }
 
 function Scenarios({ scenarios, plan }: { scenarios: HouseScenario[]; plan: HousePlan }) {
   const m = useMoney();
-  if (scenarios.length === 0) return <Empty>Pick a purchase month in the simulator and save it to compare later dates.</Empty>;
+  const t = useT();
+  if (scenarios.length === 0) return <Empty>{t('money.scenarios_empty')}</Empty>;
   return (
     <div className="card">
       <div className="table-wrap">
         <table className="plan">
-          <thead><tr><th>Buy in</th><th>Down payment</th><th>Highest price</th><th>1st installment</th></tr></thead>
+          <thead><tr><th>{t('money.col_buy_in')}</th><th>{t('money.down_payment')}</th><th>{t('money.col_highest_price')}</th><th>{t('money.col_first_installment')}</th></tr></thead>
           <tbody>
             {scenarios.map((s) => (
               <tr key={s.purchase_month}>
                 <td>{fmtMonth(s.purchase_month)}</td>
                 <td>{m.short(s.down_payment_minor)}</td>
-                <td>{s.max_price_minor === null ? <span className="muted">add income</span> : m.short(s.max_price_minor)}</td>
+                <td>{s.max_price_minor === null ? <span className="muted">{t('money.add_income')}</span> : m.short(s.max_price_minor)}</td>
                 <td>{s.first_installment_minor === null ? '—' : m.short(s.first_installment_minor)}</td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
-      <p className="muted small">Waiting grows the fund and your FGTS. {plan.amortization === 'sac' ? 'SAC' : 'Price'} installments, estimates only.</p>
+      <p className="muted small">{t('money.scenarios_note', { system: plan.amortization === 'sac' ? 'SAC' : 'Price' })}</p>
     </div>
   );
 }
 
 export default function HousePage() {
   const m = useMoney();
+  const t = useT();
   const { data, error, reload } = useLoad<HouseData>(async () => {
     const [house, goals] = await Promise.all([
       get<Omit<HouseData, 'goal'>>('/api/house'),
@@ -228,7 +234,7 @@ export default function HousePage() {
     if (created) put('/api/house', { goal_id: created.id }).then(reload, reload); else reload();
   });
 
-  const header = <PageHeader title="House" subtitle="Estimates, not offers" />;
+  const header = <PageHeader title={t('money.house')} subtitle={t('money.house_sub')} />;
   if (error) return <>{header}<ErrorCard error={error} retry={reload} /></>;
   if (!data) return <>{header}<Loading /></>;
   const { plan, goal, goals, scenarios, cdi, maxSim } = data;
@@ -244,7 +250,7 @@ export default function HousePage() {
               <GoalCard goal={goal} compact onChanged={reload}
                 extraStat={plan.fgts_balance_minor > 0 ? { label: 'FGTS', value: m.short(plan.fgts_balance_minor) } : undefined} />
               {(goals.length > 1 || goal.status !== 'active') && (
-                <label className="field"><span>House goal</span>
+                <label className="field"><span>{t('money.house_goal')}</span>
                   <select value={goal.id} onChange={(e) => { put('/api/house', { goal_id: e.target.value }).then(reload, reload); }}>
                     {goals.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
                   </select></label>
@@ -253,41 +259,41 @@ export default function HousePage() {
             </>
           ) : (
             <div className="card">
-              <h2>Start your house fund</h2>
-              <p className="muted small">Set a target and a deadline, then see what house the fund can buy.</p>
-              <div className="actions"><button onClick={() => goalForm()}>Create goal</button></div>
+              <h2>{t('money.start_fund')}</h2>
+              <p className="muted small">{t('money.start_fund_hint')}</p>
+              <div className="actions"><button onClick={() => goalForm()}>{t('money.create_goal')}</button></div>
             </div>
           )}
           <Section title="FGTS" />
           <Fgts plan={plan} onSaved={reload} />
         </div>
         <div>
-          <Section title="What you can buy" />
+          <Section title={t('money.what_you_can_buy')} />
           <div className="card">
             {first?.max_price_minor != null && maxSim ? (
               <>
-                <div className="hero-label">Highest price in {fmtMonth(first.purchase_month)}</div>
+                <div className="hero-label">{t('money.highest_price_in', { month: fmtMonth(first.purchase_month) })}</div>
                 <div className="hero-amount">{m.short(first.max_price_minor)}</div>
                 <Group>
-                  <Row title="Fund" value={m.short(maxSim.fund_at_purchase_minor)} />
+                  <Row title={t('money.fund')} value={m.short(maxSim.fund_at_purchase_minor)} />
                   {!!plan.use_fgts && <Row title="FGTS" value={`+ ${m.short(maxSim.fgts_at_purchase_minor)}`} />}
-                  <Row title="Closing costs" value={`− ${m.short(maxSim.closing_costs_minor)}`} />
-                  <Row title="Down payment" value={m.short(maxSim.down_payment_minor)} />
-                  <Row title={`First installment (${plan.amortization === 'sac' ? 'SAC' : 'Price'})`} value={m.short(first.first_installment_minor)} />
+                  <Row title={t('money.closing_costs')} value={`− ${m.short(maxSim.closing_costs_minor)}`} />
+                  <Row title={t('money.down_payment')} value={m.short(maxSim.down_payment_minor)} />
+                  <Row title={t('money.first_installment_sys', { system: plan.amortization === 'sac' ? 'SAC' : 'Price' })} value={m.short(first.first_installment_minor)} />
                 </Group>
-                <p className="muted small">Within the bank rules for down payment and income. Estimates only.</p>
+                <p className="muted small">{t('money.within_rules')}</p>
               </>
             ) : (
-              <p className="muted small">Add your gross monthly income and a purchase month in the simulator to see the highest price you can buy.</p>
+              <p className="muted small">{t('money.add_income_hint')}</p>
             )}
           </div>
         </div>
       </Columns>
 
-      <Section title="Simulator" />
+      <Section title={t('money.simulator')} />
       <Simulator key={plan.updated_at ?? 'new'} data={data} onSaved={reload} />
 
-      <Section title="If you wait" />
+      <Section title={t('money.if_you_wait')} />
       <Scenarios scenarios={scenarios} plan={plan} />
     </>
   );

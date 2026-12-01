@@ -5,6 +5,7 @@ import { handle } from '../worker/index.ts';
 import { createD1, applyMigrations, createR2 } from '../scripts/shims.ts';
 import { buildForecast, budgetStatuses, guessCategory } from '../worker/modules/finance.ts';
 import { buildNudges, detectSubscriptions } from '../worker/modules/finance-insights.ts';
+import { provider as goalProvider } from '../worker/modules/goals.ts';
 import { DEFAULT_SETTINGS } from '../worker/core/db.ts';
 import { addDays } from '../worker/core/dates.ts';
 import type { Env } from '../worker/env.ts';
@@ -405,4 +406,40 @@ test('budgets: not reported before start_month; rollover kept when absent from P
   const list = (await call('GET', '/api/budgets?month=2026-07')).data.budgets.find((b: Json) => b.category_id === 'cat_travel');
   assert.equal(list.rollover, 1);
   assert.equal(list.limit_minor, 20_000);
+});
+
+const ptSettings = { ...DEFAULT_SETTINGS, uiLanguage: 'pt-BR' as const };
+
+test('finance nudge titles in pt-BR', async () => {
+  const e = await freshEnv();
+  // budget_over
+  await exec(e, "INSERT INTO budgets (id, category_id, limit_minor, currency, rollover, start_month, created_at, updated_at) VALUES ('h','cat_health',10000,'BRL',0,'2026-12','x','x')");
+  await exec(e, "INSERT INTO transactions (id, date, amount_minor, currency, category_id, created_at, account_id) VALUES ('b', '2026-12-01', -12000, 'BRL', 'cat_health', 'x', 'acc_main')");
+  // low_balance
+  await exec(e, "UPDATE accounts SET anchor_balance_minor = 1000, anchor_date = ? WHERE id = 'acc_main'", TODAY);
+  await bill(e, 'b1', 'Aluguel', 80_000, 'bill', 5, null);
+  // subscription_suggest
+  for (const d of ['2026-09-05', '2026-10-05', '2026-11-05']) {
+    await exec(e, `INSERT INTO transactions (id, date, amount_minor, currency, category_id, payee, created_at, account_id) VALUES (?, ?, -4490, 'BRL', 'cat_subscriptions', 'Streaming Exemplo', 'x', 'acc_card')`, `s${d}`, d);
+  }
+  const n = await buildNudges(e, ptSettings, NOW);
+  assert.match(n.find((x) => x.kind === 'budget_over')!.title, /estourou o orçamento/);
+  assert.match(n.find((x) => x.kind === 'low_balance')!.title, /^O saldo pode ficar negativo (hoje|amanhã|em \d+ dias)$/);
+  const sub = n.find((x) => x.kind === 'subscription_suggest')!;
+  assert.equal(sub.title, 'Streaming Exemplo é uma assinatura?');
+  assert.equal(sub.actions[0]!.label, 'Adicionar como assinatura');
+  const en = await buildNudges(e, settings, NOW);
+  assert.equal(en.find((x) => x.kind === 'subscription_suggest')!.title, 'Is Streaming Exemplo a subscription?');
+});
+
+test('goal deposit TimedItem title in pt-BR', async () => {
+  const e = await freshEnv();
+  await exec(e, `INSERT INTO savings_goals (id, name, target_minor, currency, start_month, target_month, start_minor, monthly_return, deposit_day, status, created_at, updated_at)
+                 VALUES ('g1', 'Casa', 10000000, 'BRL', '2026-12', '2027-12', 5500000, '0.0075', 5, 'active', 'x', 'x')`);
+  const items = await goalProvider.listTimedItems(e, ptSettings);
+  assert.equal(items.find((i) => i.kind === 'goal_deposit')!.title, 'Guardar para Casa');
+  assert.equal(items.find((i) => i.kind === 'goal_checkin')!.title, 'Registrar o aporte do mês: Casa');
+  const en = await goalProvider.listTimedItems(e, settings);
+  assert.equal(en.find((i) => i.kind === 'goal_deposit')!.title, 'Save for Casa');
+  assert.equal(en.find((i) => i.kind === 'goal_deposit')!.id, items.find((i) => i.kind === 'goal_deposit')!.id);
 });

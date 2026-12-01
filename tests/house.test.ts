@@ -226,6 +226,12 @@ test('simulator: down payment never exceeds the price; no loan then', () => {
   assert.equal(s.ok, true);
 });
 
+test('simulator: problems follow the UI language (pt-BR uses decimal commas)', () => {
+  const s = simulateHouse({ ...baseSim, priceMinor: 100_000_000, fundMinor: 11_000_000, fgtsMinor: 4_000_000, closingRate: 0.05, lang: { uiLanguage: 'pt-BR' } });
+  assert.ok(s.problems.includes('A entrada é de 10%; os bancos costumam pedir pelo menos 20%'), s.problems.join('|'));
+  assert.ok(s.problems.some((p) => p.startsWith('A primeira parcela é ')), s.problems.join('|'));
+});
+
 test('simulator: problems in plain English', () => {
   const s = simulateHouse({ ...baseSim, priceMinor: 100_000_000, fundMinor: 11_000_000, fgtsMinor: 4_000_000, closingRate: 0.05 });
   // down = 15M - 5M = 10M -> 10%
