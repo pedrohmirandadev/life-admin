@@ -4,6 +4,7 @@ import { del, get, put } from '../../../lib/api';
 import { parseMoney } from '../../../lib/money';
 import type { BudgetStatus, Category } from '../../../shared/types';
 import { useApp, useT } from '../../../components/app-context';
+import { catLabel } from '../../../lib/i18n/money';
 import { str } from '../../../components/FormDialog';
 import { Bar, Chip, Empty, ErrorCard, Group, Loading, PageHeader, Row, Section, useLoad, useMoney } from '../../../components/ui';
 
@@ -23,11 +24,11 @@ export default function BudgetsPage() {
   if (!data) return <>{header}<Loading /></>;
 
   const edit = (b?: Budgeted): void => openForm({
-    title: b ? t('money.budget_named', { name: b.category }) : t('money.new_budget'),
+    title: b ? t('money.budget_named', { name: catLabel(t, b.category_id, b.category) }) : t('money.new_budget'),
     intro: t('money.budget_intro'),
     fields: [
       { name: 'category_id', label: t('money.category'), type: 'select', value: b?.category_id ?? data.categories[0]?.id,
-        options: (b ? data.categories.filter((c) => c.id === b.category_id) : data.categories.filter((c) => !data.budgets.some((x) => x.category_id === c.id))).map((c) => ({ value: c.id, label: c.name })) },
+        options: (b ? data.categories.filter((c) => c.id === b.category_id) : data.categories.filter((c) => !data.budgets.some((x) => x.category_id === c.id))).map((c) => ({ value: c.id, label: catLabel(t, c.id, c.name) })) },
       { name: 'limit', label: t('money.limit_per_month'), inputMode: 'decimal', required: true, value: b ? m.input(b.limit_minor) : '' },
       { name: 'rollover', label: t('money.rollover'), type: 'checkbox', value: b ? !!b.rollover : false },
     ],
@@ -47,12 +48,12 @@ export default function BudgetsPage() {
       <Group>
         {data.budgets.length ? data.budgets.map((b) => (
           <Row key={b.budget_id} icon="chart" color={b.status === 'over' ? 'var(--red)' : b.status === 'near' ? 'var(--orange)' : 'var(--green)'}
-            title={b.category} sub={`${t('money.x_of_y', { spent: m.short(b.spent_minor), limit: m.short(b.available_minor) })}${b.carried_minor ? ` (${t('money.carried', { amount: m.short(b.carried_minor) })})` : ''}`}
+            title={catLabel(t, b.category_id, b.category)} sub={`${t('money.x_of_y', { spent: m.short(b.spent_minor), limit: m.short(b.available_minor) })}${b.carried_minor ? ` (${t('money.carried', { amount: m.short(b.carried_minor) })})` : ''}`}
             value={b.remaining_minor >= 0 ? t('money.amount_left', { amount: m.short(b.remaining_minor) }) : t('money.amount_over', { amount: m.short(-b.remaining_minor) })} onClick={() => edit(b)}>
             <Bar value={b.available_minor > 0 ? b.spent_minor / b.available_minor : 1} tone={b.status === 'over' ? 'bad' : b.status === 'near' ? 'warn' : 'good'} />
             <button className="small secondary" onClick={async (e) => {
               e.stopPropagation();
-              if (await confirm(t('money.remove_budget_confirm', { name: b.category }))) { await del(`/api/budgets/${b.category_id}`); reload(); }
+              if (await confirm(t('money.remove_budget_confirm', { name: catLabel(t, b.category_id, b.category) }))) { await del(`/api/budgets/${b.category_id}`); reload(); }
             }}>{t('money.remove')}</button>
           </Row>
         )) : <Empty>{t('money.no_budgets_hint')}</Empty>}

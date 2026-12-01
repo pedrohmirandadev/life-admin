@@ -8,6 +8,7 @@ import { addMonthKey, fmtDate, fmtMonth } from '../../lib/format';
 import { parseMoney } from '../../lib/money';
 import type { Account, BudgetStatus, Category, FinanceSummary, Transaction } from '../../shared/types';
 import { useApp, useT } from '../../components/app-context';
+import { catLabel } from '../../lib/i18n/money';
 import { str } from '../../components/FormDialog';
 import { Bar, Columns, Empty, ErrorCard, Group, Loading, PageHeader, Row, Section, useLoad, useMoney } from '../../components/ui';
 
@@ -28,7 +29,7 @@ function MoneyOverview() {
     return { summary, transactions: tx.transactions, budgets: budgets.budgets, accounts: accounts.accounts, categories: cats.categories };
   }, [month]);
 
-  const catOptions = (cats: Category[]) => cats.map((c) => ({ value: c.id, label: c.name }));
+  const catOptions = (cats: Category[]) => cats.map((c) => ({ value: c.id, label: catLabel(t, c.id, c.name) }));
 
   const addTransaction = (kind: 'expense' | 'income' = 'expense'): void => {
     if (!data) return;
@@ -65,7 +66,7 @@ function MoneyOverview() {
   const changeCategory = (tx: Transaction): void => {
     if (!data) return;
     openForm({
-      title: tx.payee || tx.category || t('money.transaction'),
+      title: tx.payee || catLabel(t, tx.category_id, tx.category) || t('money.transaction'),
       intro: t('money.change_cat_intro', { date: fmtDate(tx.date), amount: m.money(tx.amount_minor) }),
       fields: [{ name: 'category_id', label: t('money.category'), type: 'select', value: tx.category_id, options: catOptions(data.categories) }],
       submitLabel: t('money.save'),
@@ -110,7 +111,7 @@ function MoneyOverview() {
           <Group>
             {budgets.length ? budgets.map((b) => (
               <div key={b.budget_id} className="cell"><div className="cell-body" style={{ display: 'block' }}>
-                <div className="row"><span>{b.category}</span><span className={b.status === 'over' ? 'bad' : ''}>{t('money.x_of_y', { spent: m.short(b.spent_minor), limit: m.short(b.available_minor) })}</span></div>
+                <div className="row"><span>{catLabel(t, b.category_id, b.category)}</span><span className={b.status === 'over' ? 'bad' : ''}>{t('money.x_of_y', { spent: m.short(b.spent_minor), limit: m.short(b.available_minor) })}</span></div>
                 <Bar value={b.available_minor > 0 ? b.spent_minor / b.available_minor : 1} tone={b.status === 'over' ? 'bad' : b.status === 'near' ? 'warn' : 'good'} />
               </div></div>
             )) : <Empty>{t('money.no_budgets_pre')} <Link href="/money/budgets">{t('money.set_one')}</Link>.</Empty>}
@@ -141,7 +142,7 @@ function MoneyOverview() {
               <p className="group-foot">{fmtDate(date)}</p>
               <Group>
                 {list.map((tx) => (
-                  <Row key={tx.id} icon="card" color="var(--gray)" title={tx.payee || tx.category} sub={`${tx.category}${tx.account ? ` · ${tx.account}` : ''}${tx.note ? ` · ${tx.note}` : ''}`}
+                  <Row key={tx.id} icon="card" color="var(--gray)" title={tx.payee || catLabel(t, tx.category_id, tx.category)} sub={`${catLabel(t, tx.category_id, tx.category)}${tx.account ? ` · ${tx.account}` : ''}${tx.note ? ` · ${tx.note}` : ''}`}
                     value={m.money(tx.amount_minor)} valueClass={tx.amount_minor > 0 ? 'good' : ''} onClick={() => changeCategory(tx)}>
                     <button className="small secondary" aria-label={t('money.delete')} onClick={async (e) => {
                       e.stopPropagation();

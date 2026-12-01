@@ -5,6 +5,7 @@ import { del, get, post } from '../../../lib/api';
 import { fmtDate } from '../../../lib/format';
 import type { Account, Category, ImportBatch, ImportPreview } from '../../../shared/types';
 import { useApp, useT } from '../../../components/app-context';
+import { catLabel } from '../../../lib/i18n/money';
 import { Chip, Empty, ErrorCard, Group, Loading, PageHeader, Row, Section, useLoad, useMoney } from '../../../components/ui';
 
 /** Read a file as text; OFX from Brazilian banks is often Windows-1252, so retry when UTF-8 shows replacement marks. */
@@ -122,7 +123,7 @@ export default function ImportPage() {
                 value={r.amount_minor === null ? '' : m.money(r.amount_minor)} valueClass={(r.amount_minor ?? 0) > 0 ? 'good' : ''}>
                 {r.status === 'new' && (
                   <select aria-label={t('money.category')} value={overrides[r.line] ?? r.category_id ?? ''} onChange={(e) => setOverrides({ ...overrides, [r.line]: e.target.value })}>
-                    {data.categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                    {data.categories.map((c) => <option key={c.id} value={c.id}>{catLabel(t, c.id, c.name)}</option>)}
                   </select>
                 )}
               </Row>
@@ -136,7 +137,7 @@ export default function ImportPage() {
       <Group>
         {data.batches.length ? data.batches.map((b) => (
           <Row key={b.id} icon="import" color={b.undone_at ? 'var(--gray)' : 'var(--blue)'} title={b.file_name || sourceLabel(b.source) || b.source}
-            sub={`${fmtDate(b.created_at.slice(0, 10))} · ${t('money.batch_counts', { new: b.rows_new, skipped: b.rows_duplicate })}`}
+            sub={`${fmtDate(b.created_at.slice(0, 10))} · ${t('money.batch_counts', { count: b.rows_new, new: b.rows_new, skipped: b.rows_duplicate })}`}
             value={b.undone_at ? <Chip tone="muted">{t('money.undone')}</Chip> : undefined}>
             {!b.undone_at && (
               <button className="small secondary" onClick={async () => {

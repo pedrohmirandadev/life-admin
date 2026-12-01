@@ -221,6 +221,13 @@ function moneyText(settings: Settings, minor: number): string {
 const slug = (s: string): string => s.replace(/\s+/g, '_');
 const dismissPath = (id: string): string => `/api/nudges/${encodeURIComponent(id)}/dismiss`;
 
+/** Built-in category names are translated by id at display time (DB rows keep their English names). */
+export function categoryLabel(settings: Settings, id: string, name: string): string {
+  const key = `finance.cat.${id}`;
+  const out = tr(settings, key);
+  return out === key ? name : out;
+}
+
 function inDays(settings: Settings, n: number): string {
   return n === 0 ? tr(settings, 'finance.when_today') : n === 1 ? tr(settings, 'finance.when_tomorrow') : tr(settings, 'finance.when_days', { n });
 }
@@ -307,7 +314,7 @@ export async function buildNudges(env: Env, settings: Settings, now: Date = new 
     out.push({
       id: `finance:budget_${over ? 'over' : 'near'}:${s.category_id}:${month}`, module: 'finance',
       kind: over ? 'budget_over' : 'budget_near', severity: over ? 'bad' : 'warn', push: over, actions: [],
-      title: over ? tr(settings, 'finance.budget_over_title', { category: s.category }) : tr(settings, 'finance.budget_near_title', { category: s.category, percent: Math.floor((s.spent_minor * 100) / s.available_minor) }),
+      title: over ? tr(settings, 'finance.budget_over_title', { category: categoryLabel(settings, s.category_id, s.category) }) : tr(settings, 'finance.budget_near_title', { category: categoryLabel(settings, s.category_id, s.category), percent: Math.floor((s.spent_minor * 100) / s.available_minor) }),
       body: over
         ? tr(settings, 'finance.budget_over_body', { spent: m(s.spent_minor), limit: m(s.available_minor), over: m(s.spent_minor - s.available_minor) })
         : tr(settings, 'finance.budget_near_body', { spent: m(s.spent_minor), limit: m(s.available_minor), left: m(s.remaining_minor) }),

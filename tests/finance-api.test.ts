@@ -432,6 +432,14 @@ test('finance nudge titles in pt-BR', async () => {
   assert.equal(en.find((x) => x.kind === 'subscription_suggest')!.title, 'Is Streaming Exemplo a subscription?');
 });
 
+test('budget_over title uses the translated built-in category name', async () => {
+  const e = await freshEnv();
+  await exec(e, "INSERT INTO budgets (id, category_id, limit_minor, currency, rollover, start_month, created_at, updated_at) VALUES ('g','cat_groceries',10000,'BRL',0,'2026-12','x','x')");
+  await exec(e, "INSERT INTO transactions (id, date, amount_minor, currency, category_id, created_at, account_id) VALUES ('a', '2026-12-01', -12000, 'BRL', 'cat_groceries', 'x', 'acc_main')");
+  assert.equal((await buildNudges(e, ptSettings, NOW)).find((x) => x.kind === 'budget_over')!.title, 'Mercado estourou o orçamento');
+  assert.equal((await buildNudges(e, settings, NOW)).find((x) => x.kind === 'budget_over')!.title, 'Groceries is over budget');
+});
+
 test('goal deposit TimedItem title in pt-BR', async () => {
   const e = await freshEnv();
   await exec(e, `INSERT INTO savings_goals (id, name, target_minor, currency, start_month, target_month, start_minor, monthly_return, deposit_day, status, created_at, updated_at)

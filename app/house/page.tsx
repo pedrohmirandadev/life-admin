@@ -83,7 +83,7 @@ function Simulator({ data, onSaved }: { data: HouseData; onSaved: () => void }) 
     }, 300);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key]);
+  }, [key, t]);
 
   async function save(): Promise<void> {
     if (!body) return;
