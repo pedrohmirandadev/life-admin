@@ -139,7 +139,7 @@ function DetailSheet({ item, onChanged }: { item: WatchItem; onChanged: () => vo
       </label>
       {cur.media === 'tv' && (
         <label className="field"><span>{t('watchlist.progress')}</span>
-          <input value={progress} maxLength={60} placeholder="S2E5" onChange={(e) => setProgress(e.target.value)} />
+          <input value={progress} maxLength={60} placeholder={t('watchlist.progress.placeholder')} onChange={(e) => setProgress(e.target.value)} />
         </label>
       )}
       <label className="field"><span>{t('watchlist.notes')}</span>
