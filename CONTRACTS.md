@@ -494,7 +494,7 @@ Consumes Task 7 and `createSessionCookie` (Core v3). Produces:
 
 ---
 
-# v4 — Status: built v4.1 · v4.2 frozen (2026-12-01)
+# v4 — Status: built v4.2 (2026-12-01)
 
 New features: the Sunday **weekly review** with a goal-first **weekly allowance**, **Month / Year in review**, **pets**
 (people with `kind = 'pet'`) in Gifts and the Health hub, a **Português** UI option and a per-device
@@ -771,6 +771,9 @@ export function cleanWalletText(input: unknown, max: number): string | null;
     second row.
   - Known limitation: two genuine identical purchases on the same account within the window are recorded once; the
     duplicate reply tells the user to add the other one in the app.
+  - Accepted leftovers (QA): a soft-deleted row still holds its slot's `linked_ref`, so an identical purchase in the same
+    180 s slot replies as a duplicate (its `transaction_id` may point at the deleted row); two overlapping firings that
+    straddle a slot boundary can, rarely, save twice.
 - **Insert** with `finance.insertTransaction`: `amountMinor = -minor`; `payee = cleanWalletText(merchant, 120)` stored
   verbatim, `null` when empty (`POSTO 7 IPIRANGA`, `99FOOD`, `PADARIA REAL`, `CASA DE CARNES` are kept as sent);
   `categoryId = finance.guessCategory(env, payee ?? '', -minor)`; `date = todayIn(settings.timezone)`;

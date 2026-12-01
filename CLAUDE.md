@@ -107,3 +107,5 @@ review + allowance (Home card, Sunday push, Month/Year in review), pets in Gifts
 pushes, calendar titles; `check-i18n` is part of `npm run check`), System/Light/Dark appearance per device. Still to verify
 on a real iPhone: Face ID login/unlock, vault PRF, push deep links (incl. review pushes → `/review`), no theme flash in the
 installed app, login screen in the last language used.
+**v4.2 built** (CONTRACTS.md "v4.2", plan `docs/superpowers/plans/2026-12-01-wallet-automation.md`): Apple Pay → Shortcuts
+'Transação/Carteira' automation → `/api/siri/wallet`. Still to verify on a real iPhone: the automation and iOS labels.
