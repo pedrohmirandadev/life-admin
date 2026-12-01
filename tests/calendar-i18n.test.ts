@@ -3,7 +3,7 @@ import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { handle } from '../worker/index.ts';
 import { createD1, applyMigrations, createR2 } from '../scripts/shims.ts';
-import { en, pt } from '../worker/i18n/calendar.ts';
+import { tr } from '../worker/core/i18n.ts';
 import type { Env } from '../worker/env.ts';
 
 const ORIGIN = 'https://life.example.workers.dev';
@@ -35,13 +35,13 @@ before(async () => {
 });
 
 test('ICS calendar name in pt-BR', async () => {
-  const enIcs = await feed();
-  assert.ok(enIcs.includes(`\r\nX-WR-CALNAME:${esc(en['calendar.ics_name'])}\r\n`), 'English name unchanged: Life Admin');
-  assert.equal(en['calendar.ics_name'], 'Life Admin');
-  assert.equal((await api('PUT', '/api/settings', { uiLanguage: 'pt-BR' })).status, 200);
-  const ptIcs = await feed();
-  assert.ok(ptIcs.includes(`\r\nX-WR-CALNAME:${esc(pt['calendar.ics_name'])}\r\n`), ptIcs.slice(0, 300));
-  assert.notEqual(en['calendar.ics_name'], pt['calendar.ics_name']);
+  for (const [uiLanguage, lang] of [['en', 'en'], ['pt-BR', 'pt-BR']] as const) {
+    assert.equal((await api('PUT', '/api/settings', { uiLanguage })).status, 200);
+    const name = tr({ uiLanguage: lang }, 'calendar.ics_name');
+    assert.equal(name, 'Life Admin', 'the brand stays untranslated');
+    const ics = await feed();
+    assert.ok(ics.includes(`\r\nX-WR-CALNAME:${esc(name)}\r\n`), ics.slice(0, 300));
+  }
 });
 
 test('UIDs and fixed ICS lines are identical across languages', async () => {

@@ -8,5 +8,5 @@ export const en = {
 } as const;
 
 export const pt: Record<keyof typeof en, string> = {
-  'calendar.ics_name': 'Life Admin (Vida em dia)',
+  'calendar.ics_name': 'Life Admin',
 };
