@@ -155,18 +155,36 @@ test('saved = net cat_savings transfers; goal contributions are not added', asyn
   assert.equal(m.goals[0].name, 'House fund');
 });
 
-test('unmatched bill is listed in tidy; future and matched ones are not', async () => {
-  addBill(env, { payee: 'Energia', amount: 20000, day: 3 }); // due Wed 3 Dec, no payment
+test('unmatched bill is listed in the review of the week its payment window closes', async () => {
+  addBill(env, { payee: 'Energia', amount: 20000, day: 3 }); // due 3 Dec, window closes Mon 15 Dec
   addBill(env, { payee: 'Internet', amount: 9000, day: 4 });
-  addBill(env, { payee: 'Condominio', amount: 50000, day: 6 }); // still inside its +12 day payment window
+  addBill(env, { payee: 'Condominio', amount: 50000, day: 10 }); // due 10 Dec, window closes Mon 22 Dec
   addTx(env, { date: '2025-12-04', amount: -9000, payee: 'Internet', category: 'cat_utilities' });
-  addTx(env, { date: '2025-12-02', amount: -1500, payee: 'Misterio', category: 'cat_other' });
-  clock = new Date('2025-12-16T15:00:00Z'); // Energia: 3 Dec + 12 days < today; Condominio: 6 Dec + 12 = 18 Dec is not
-  const w = (await call('GET', '/api/review/week?start=2025-12-01')).data;
-  assert.deepEqual(w.tidy.unmatched_bills, [{ id: w.tidy.unmatched_bills[0].id, payee: 'Energia', due: '2025-12-03' }]);
+  addTx(env, { date: '2025-12-16', amount: -1500, payee: 'Misterio', category: 'cat_other' });
+  // The default Sunday flow: viewing the week of 22 Dec on Sunday 28 Dec.
+  clock = new Date('2025-12-28T15:00:00Z');
+  const w = (await call('GET', '/api/review/week')).data;
+  assert.equal(w.start, '2025-12-22');
+  assert.deepEqual(w.tidy.unmatched_bills.map((u: Json) => [u.payee, u.due]), [['Condominio', '2025-12-10']]);
+  // The week before lists Energia (its window closed on the 15th); matched Internet never appears.
+  const prev = (await call('GET', '/api/review/week?start=2025-12-15')).data;
+  assert.deepEqual(prev.tidy.unmatched_bills.map((u: Json) => u.payee), ['Energia']);
+  // Not yet: on Saturday 20 Dec the Condominio window is still open.
+  clock = new Date('2025-12-20T15:00:00Z');
+  assert.deepEqual((await call('GET', '/api/review/week?start=2025-12-15')).data.tidy.unmatched_bills.map((u: Json) => u.payee), ['Energia']);
+  assert.deepEqual((await call('GET', '/api/review/week?start=2025-12-22')).data.tidy.unmatched_bills, []);
   assert.equal(w.tidy.uncategorised_count, 1);
   assert.equal(w.tidy.uncategorised[0].payee, 'Misterio');
   assert.equal(w.tidy.uncategorised[0].category, 'Other');
+});
+
+test('over-committed weeks count as within allowance only when nothing was spent', async () => {
+  await setSetting(env, 'monthlyIncomeMinor', 100000);
+  addBill(env, { payee: 'Aluguel', amount: 250000 });
+  addTx(env, { date: '2025-11-05', amount: -620000, payee: 'Reforma', category: 'cat_housing' });
+  const m = (await call('GET', '/api/review/month?month=2025-11')).data;
+  assert.equal(m.weeks_total, 4);
+  assert.equal(m.weeks_within, 3); // the week with R$ 6.200 spent is not within
 });
 
 test('next7 lists privacy-safe titles: health items stay generic', async () => {

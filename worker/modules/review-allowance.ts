@@ -25,6 +25,8 @@ export interface AllowanceData {
   cdi: number | null;
   /** Non-deleted transactions around the weeks involved (the window must cover ±35 days around them). */
   txs: SpendTx[];
+  /** The date range the data was loaded for (matching window). Falls back to the transactions' own range. */
+  range?: { from: ISODate; to: ISODate };
 }
 
 export interface MonthCommitments { income_minor: Minor | null; lines: AllowanceLine[]; committed_minor: Minor }
@@ -97,8 +99,8 @@ const preps = new WeakMap<AllowanceData, Prep>();
 export function prepOf(data: AllowanceData): Prep {
   let p = preps.get(data);
   if (p) return p;
-  let lo = '', hi = '';
-  for (const t of data.txs) { if (!lo || t.date < lo) lo = t.date; if (!hi || t.date > hi) hi = t.date; }
+  let lo = data.range?.from ?? '', hi = data.range?.to ?? '';
+  if (!data.range) for (const t of data.txs) { if (!lo || t.date < lo) lo = t.date; if (!hi || t.date > hi) hi = t.date; }
   const candidates: MatchTx[] = data.txs.filter((t) => t.kind === 'expense' && t.amount_minor < 0);
   const m = lo ? matchBillPayments(data.bills, candidates, lo, hi) : { matched: new Set<string>(), unmatched: [] };
   const matched = m.matched;
@@ -182,7 +184,7 @@ export async function loadAllowanceData(env: Env, settings: Settings, from: ISOD
   ]);
   const contributions = new Map<string, Contribution[]>();
   for (const c of contribRows) contributions.set(c.goal_id, [...(contributions.get(c.goal_id) ?? []), { month: c.month, amount_minor: c.amount_minor }]);
-  return { monthlyIncomeMinor: settings.monthlyIncomeMinor ?? null, bills, goals, contributions, cdi, txs };
+  return { monthlyIncomeMinor: settings.monthlyIncomeMinor ?? null, bills, goals, contributions, cdi, txs, range: { from: addDays(from, -35), to: addDays(to, 35) } };
 }
 
 /** Income, committed lines and total for a month (bills, subscriptions, yearly items spread 1/12, goal deposits). */

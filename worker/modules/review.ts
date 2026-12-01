@@ -122,7 +122,10 @@ async function buildWeek(env: Env, settings: Settings, providers: TimedItemProvi
     .sort((a, b) => b.spent_minor - a.spent_minor || a.category.localeCompare(b.category));
 
   const spanOf = new Map(data.bills.map((b) => [b.id, matchSpan(b)]));
-  const unmatched_bills = unmatchedBills(data).filter((u) => u.due >= start && u.due <= end).filter((u) => addDays(u.due, spanOf.get(u.id) ?? 12) < today);
+  const unmatched_bills = unmatchedBills(data).filter((u) => {
+    const graceEnd = addDays(u.due, spanOf.get(u.id) ?? 12); // listed in the review of the week its payment window closes
+    return graceEnd >= start && graceEnd <= end && graceEnd <= today;
+  });
 
   const budgets = (await budgetStatuses(env, settings, month)).filter((b) => b.status === 'near' || b.status === 'over');
 
@@ -185,7 +188,8 @@ async function buildMonth(env: Env, settings: Settings, monthIn: string | null, 
     const a = computeAllowance(data, monday);
     if (a.status === 'no_income') continue;
     weeks_total++;
-    if ((a.left_minor ?? -1) >= 0) weeks_within++;
+    // An over-committed week has nothing to spend: it is within only if nothing was spent.
+    if (a.status === 'over_committed' ? a.spent_minor <= 0 : (a.left_minor ?? -1) >= 0) weeks_within++;
   }
 
   const goals = data.goals.filter((g) => g.status !== 'paused' && g.start_month <= month).map((g) => {
