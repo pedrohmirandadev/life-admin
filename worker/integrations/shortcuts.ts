@@ -128,29 +128,44 @@ async function wallet(ctx: Ctx): Promise<Response> {
   const card = cleanWalletText(b.card, 60);
   const minor = amt.minor;
   const since = new Date(Date.now() - WALLET_DEDUPE_SECONDS * 1000).toISOString();
-  const dup = await first<{ id: string; category_id: string }>(env,
+  const today = todayIn(settings.timezone);
+  type Hit = { id: string; category_id: string };
+  // Retries that cross a slot boundary: same account/amount/payee within the window (date bound uses the (account_id, date) index).
+  let dup: Hit | null = await first<Hit>(env,
     `SELECT id, category_id FROM transactions
-      WHERE account_id = ? AND amount_minor = ? AND COALESCE(payee, '') = ? AND note LIKE 'Apple Pay%'
+      WHERE account_id = ? AND date >= ? AND amount_minor = ? AND COALESCE(payee, '') = ? AND note LIKE 'Apple Pay%'
         AND deleted_at IS NULL AND created_at >= ? ORDER BY created_at DESC LIMIT 1`,
-    accountId, -minor, payee ?? '', since);
+    accountId, addDays(today, -1), -minor, payee ?? '', since);
 
   let id: string, categoryId: string;
   if (dup) {
     id = dup.id; categoryId = dup.category_id;
   } else {
     categoryId = await finance.guessCategory(env, payee ?? '', -minor);
-    const tx = await finance.insertTransaction(env, settings, {
-      date: todayIn(settings.timezone), amountMinor: -minor, categoryId, payee, note: card ? `Apple Pay · ${card}` : 'Apple Pay', accountId,
-    });
-    id = tx.id;
+    // Overlapping firings: linked_ref is UNIQUE, so only one insert per (account, amount, payee, 180 s slot) wins.
+    const slot = Math.floor(Date.now() / (WALLET_DEDUPE_SECONDS * 1000));
+    const linkedRef = `applepay:${accountId}:${minor}:${await sha256Hex(payee ?? '')}:${slot}`;
+    try {
+      const tx = await finance.insertTransaction(env, settings, {
+        date: today, amountMinor: -minor, categoryId, payee, note: card ? `Apple Pay · ${card}` : 'Apple Pay', accountId, linkedRef,
+      });
+      id = tx.id;
+    } catch (e) {
+      const winner = await first<Hit>(env, 'SELECT id, category_id FROM transactions WHERE linked_ref = ?', linkedRef);
+      if (!winner) throw e;
+      dup = winner; id = winner.id; categoryId = winner.category_id;
+    }
   }
 
   // The row is saved: nothing below may fail the reply (a retry would only hit the dedupe window).
   let catName = 'Other';
   try { catName = (await first<{ name: string }>(env, 'SELECT name FROM categories WHERE id = ?', categoryId))?.name ?? 'Other'; } catch { /* fallback */ }
   const category = categoryLabel(settings, categoryId, catName);
-  let speech = tr(settings, 'calendar.wallet.saved', { amount: speakMoney(minor, settings), category });
+  const vars = { amount: speakMoney(minor, settings), category };
   const data: Record<string, unknown> = { transaction_id: id, amount_minor: -minor, category_id: categoryId, account_id: accountId, duplicate: !!dup };
+  // A duplicate never says "saved" (a genuine second identical purchase must not vanish silently) and has no allowance line.
+  if (dup) return reply(tr(settings, 'calendar.wallet.duplicate', vars), true, data);
+  let speech = tr(settings, 'calendar.wallet.saved', vars);
   try {
     const a = await allowanceFor(env, settings, mondayOf(todayIn(settings.timezone)));
     if (a.status === 'ok' && a.left_minor !== null) {

@@ -144,9 +144,11 @@ export default function ShortcutsPage() {
         <ol className="steps small">
           <li><Rich text={t('calendar.wp_s1')} /></li>
           <li><Rich text={t('calendar.wp_s2')} /></li>
+          <li><Rich text={t('calendar.wp_blank')} /></li>
           <li><Rich text={t('calendar.wp_s3', { url: `${origin}/api/siri/wallet` })} /></li>
           <li><Rich text={t('calendar.wp_s4')} /></li>
           <li><Rich text={t('calendar.wp_s5', { key: keyText })} /></li>
+          <li><Rich text={t('calendar.wp_ctype')} /></li>
           <li><Rich text={t('calendar.wp_s6')} /></li>
           <li><Rich text={t('calendar.wp_s7')} /></li>
           <li><Rich text={t('calendar.wp_s8')} /></li>

@@ -6,6 +6,7 @@
 export const en = {
   'calendar.ics_name': 'Life Admin',
   'calendar.wallet.saved': 'Saved: {amount} · {category}.',
+  'calendar.wallet.duplicate': 'Already recorded a moment ago: {amount} · {category}. If this was another purchase, add it in the app.',
   'calendar.wallet.left': 'You can still spend {amount} this week.',
   'calendar.wallet.over': 'You are {amount} over this week’s limit.',
   'calendar.wallet.missing_amount': 'I did not get an amount; nothing was saved.',
@@ -20,6 +21,7 @@ export const en = {
 export const pt: Record<keyof typeof en, string> = {
   'calendar.ics_name': 'Life Admin',
   'calendar.wallet.saved': 'Salvo: {amount} · {category}.',
+  'calendar.wallet.duplicate': 'Já registrado há pouco: {amount} · {category}. Se foi outra compra, lance no app.',
   'calendar.wallet.left': 'Ainda pode gastar {amount} nesta semana.',
   'calendar.wallet.over': 'Passou {amount} do limite desta semana.',
   'calendar.wallet.missing_amount': 'Não recebi o valor; nada foi salvo.',

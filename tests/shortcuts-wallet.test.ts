@@ -46,18 +46,19 @@ test('wallet amounts', () => {
   for (const [i, n] of ok) assert.deepEqual(parseWalletAmount(i), { ok: true, minor: n }, String(i));
   const bad: [unknown, string][] = [
     ['', 'missing'], ['   ', 'missing'], [undefined, 'missing'], [null, 'missing'], [{}, 'missing'], [true, 'missing'],
-    [0, 'zero'], [-5, 'zero'], ['R$ 0,00', 'zero'], [NaN, 'invalid'], [Infinity, 'invalid'], ['abc', 'invalid'], ['R$ 1,2,3', 'invalid'],
+    [0, 'zero'], [-5, 'invalid'], [1.234, 'invalid'], [45.999, 'invalid'], [3.125, 'invalid'], [1e-7, 'invalid'], ['R$ 0,00', 'zero'], [NaN, 'invalid'], [Infinity, 'invalid'], ['abc', 'invalid'], ['R$ 1,2,3', 'invalid'],
     ['US$ 10,00', 'foreign'], ['$10.00', 'foreign'], ['€ 5,00', 'foreign'], ['EUR 5,00', 'foreign'], ['£3', 'foreign'], ['¥100', 'foreign'],
   ];
   for (const [i, reason] of bad) assert.deepEqual(parseWalletAmount(i), { ok: false, reason }, String(i));
 });
 
 test('wallet helpers: account and text', () => {
-  for (const a of [undefined, null, '', 'credito', 'Crédito', 'CARD', 'cartão']) assert.equal(walletAccount(a), 'acc_card', String(a));
+  for (const a of [undefined, null, '', 'credito', 'Crédito', 'CARD', 'cartão', ' credito ', '\tCrédito\n']) assert.equal(walletAccount(a), 'acc_card', String(a));
   for (const a of ['debito', 'débito', 'Debit', 'main', 'Conta']) assert.equal(walletAccount(a), 'acc_main', a);
   for (const a of ['poupança', 'x', 5, {}]) assert.equal(walletAccount(a), null, String(a));
   assert.equal(cleanWalletText('  POSTO   7\n IPIRANGA ', 120), 'POSTO 7 IPIRANGA');
   assert.equal(cleanWalletText('abcdef', 3), 'abc');
+  assert.equal(cleanWalletText('a😀b😀c', 3), 'a😀b');
   assert.equal(cleanWalletText('   ', 10), null);
   assert.equal(cleanWalletText(5, 10), null);
   assert.equal(cleanWalletText(undefined, 10), null);
@@ -152,7 +153,8 @@ test('dedupe window', async () => {
   assert.equal(b.data.ok, true);
   assert.equal(b.data.data.duplicate, true);
   assert.equal(b.data.data.transaction_id, a.data.data.transaction_id);
-  assert.match(b.data.speech, /Saved/);
+  assert.match(b.data.speech, /Already recorded a moment ago: R\$ 77,77/);
+  assert.doesNotMatch(b.data.speech, /Saved|left|spend/);
   assert.equal(await count(), before + 1);
   // different amount / merchant / account is not a duplicate
   assert.equal((await wallet({ ...body, amount: 'R$ 77,78' })).data.data.duplicate, false);
@@ -160,7 +162,7 @@ test('dedupe window', async () => {
   assert.equal((await wallet({ ...body, account: 'debito' })).data.data.duplicate, false);
   // a genuine identical purchase 4 minutes later is a new row
   const old = new Date(Date.now() - 240_000).toISOString();
-  await env.DB.prepare('UPDATE transactions SET created_at = ? WHERE payee = ?').bind(old, 'DEDUPE SHOP').run();
+  await env.DB.prepare('UPDATE transactions SET created_at = ?, linked_ref = NULL WHERE payee = ?').bind(old, 'DEDUPE SHOP').run();
   const c = await wallet(body);
   assert.equal(c.data.data.duplicate, false);
   assert.notEqual(c.data.data.transaction_id, a.data.data.transaction_id);
@@ -169,7 +171,7 @@ test('dedupe window', async () => {
   assert.equal((await wallet(body)).data.data.duplicate, true);
   // a deleted row or a non-Apple-Pay row never matches
   await env.DB.prepare('UPDATE transactions SET deleted_at = ? WHERE id = ?').bind(new Date().toISOString(), c.data.data.transaction_id).run();
-  await env.DB.prepare("UPDATE transactions SET note = 'Siri' WHERE payee = 'DEDUPE SHOP'").run();
+  await env.DB.prepare("UPDATE transactions SET note = 'Siri', linked_ref = NULL WHERE payee = 'DEDUPE SHOP'").run();
   assert.equal((await wallet(body)).data.data.duplicate, false);
 });
 
@@ -223,6 +225,46 @@ test('reply speech and allowance', async () => {
   assert.match(r.data.speech, /Passou R\$ [\d.,]+ do limite desta semana\./);
   await cookied('PUT', '/api/settings', { monthlyIncomeMinor: null });
   await lang('en');
+});
+
+test('overlapping firings insert exactly one row', async () => {
+  for (const [lo, hi, gap] of [[1, 5, 0], [20, 40, 0], [20, 40, 30]] as const) {
+    const raw = createD1();
+    applyMigrations(raw);
+    const sleep = () => new Promise((r) => setTimeout(r, lo + Math.floor(Math.random() * (hi - lo + 1))));
+    let delay = false;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const wrap = (st: any): any => ({
+      bind: (...v: unknown[]) => wrap(st.bind(...v)),
+      first: async () => { if (delay) await sleep(); return st.first(); },
+      all: async () => { if (delay) await sleep(); return st.all(); },
+      run: async () => { if (delay) await sleep(); return st.run(); },
+    });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const DB: any = { ...raw, prepare: (sql: string) => wrap(raw.prepare(sql)) };
+    const e: Env = { DB, VAULT: createR2(), APP_PASSWORD: 'correct horse battery', SESSION_SECRET: 'x'.repeat(40) };
+    const lr = await handle(new Request(ORIGIN + '/api/login', {
+      method: 'POST', headers: { origin: ORIGIN, 'content-type': 'application/json' }, body: JSON.stringify({ password: 'correct horse battery' }),
+    }), e);
+    const ck = (lr.headers.get('set-cookie') ?? '').split(';')[0]!;
+    const kr = await handle(new Request(ORIGIN + '/api/shortcuts/tokens', {
+      method: 'POST', headers: { origin: ORIGIN, cookie: ck, 'content-type': 'application/json' }, body: JSON.stringify({ name: 'k' }),
+    }), e);
+    const k = ((await kr.json()) as Json).token;
+    const fire = async (): Promise<Json> => (await handle(new Request(ORIGIN + '/api/siri/wallet', {
+      method: 'POST', headers: { authorization: `Bearer ${k}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ amount: 'R$ 88,88', merchant: 'RACE', card: 'Nubank' }),
+    }), e)).json();
+    delay = true;
+    const firstFire = fire();
+    if (gap) await new Promise((r) => setTimeout(r, gap));
+    const [a, b] = await Promise.all([firstFire, fire()]);
+    delay = false;
+    const n = (await raw.prepare('SELECT COUNT(*) AS n FROM transactions').first<{ n: number }>())!.n;
+    assert.equal(n, 1, `latency ${lo}-${hi}, gap ${gap}`);
+    assert.deepEqual([a.data.duplicate, b.data.duplicate].sort(), [false, true]);
+    assert.equal(a.data.transaction_id, b.data.transaction_id);
+  }
 });
 
 test('requires the Siri key', async () => {

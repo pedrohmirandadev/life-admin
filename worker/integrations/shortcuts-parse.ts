@@ -96,8 +96,10 @@ export function parseWalletAmount(input: unknown): WalletAmount {
   let raw: string;
   if (typeof input === 'number') {
     if (!Number.isFinite(input)) return { ok: false, reason: 'invalid' };
-    if (input <= 0) return { ok: false, reason: 'zero' };
+    if (input === 0) return { ok: false, reason: 'zero' };
     raw = String(input); // never multiplied: parsed as text
+    // Negative, exponent form or 3+ decimals (1.234 would be read as thousands) are not a price.
+    if (input < 0 || !/^\d+(\.\d{1,2})?$/.test(raw)) return { ok: false, reason: 'invalid' };
   } else if (typeof input === 'string') {
     raw = input.trim();
     if (!raw) return { ok: false, reason: 'missing' };
@@ -114,7 +116,7 @@ export function parseWalletAmount(input: unknown): WalletAmount {
 export function walletAccount(input: unknown): 'acc_card' | 'acc_main' | null {
   if (input === undefined || input === null) return 'acc_card';
   if (typeof input !== 'string') return null;
-  const k = plain(input).trim();
+  const k = plain(input.trim()).trim();
   if (k === '' || ['credito', 'credit', 'card', 'cartao'].includes(k)) return 'acc_card';
   if (['debito', 'debit', 'main', 'conta'].includes(k)) return 'acc_main';
   return null;
@@ -123,7 +125,7 @@ export function walletAccount(input: unknown): 'acc_card' | 'acc_main' | null {
 /** Free text from the Wallet (merchant, card): trimmed, whitespace collapsed, cut to `max`; empty → null. */
 export function cleanWalletText(input: unknown, max: number): string | null {
   if (typeof input !== 'string') return null;
-  const s = input.replace(/\s+/g, ' ').trim().slice(0, max).trim();
+  const s = Array.from(input.replace(/\s+/g, ' ').trim()).slice(0, max).join('').trim();
   return s || null;
 }
 
