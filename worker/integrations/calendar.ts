@@ -6,6 +6,7 @@ import { first, run, newId, nowIso } from '../core/db.ts';
 import { addDays, tzOffsetMinutes } from '../core/dates.ts';
 import { collectItems, type TimedItemProvider } from '../core/timed-items.ts';
 import { randomToken, sha256Hex } from '../core/auth.ts';
+import { tr } from '../core/i18n.ts';
 import type { Router } from '../core/router.ts';
 import type { Env } from '../env.ts';
 import type { Settings, TimedItem } from '../../shared/types.ts';
@@ -124,7 +125,7 @@ export async function serveFeed(env: Env, settings: Settings, token: string, pro
   const row = await first(env, 'SELECT id FROM feed_tokens WHERE token_hash = ? AND revoked_at IS NULL', await sha256Hex(token));
   if (!row) throw new HttpError(404, 'Not found');
   const items = await collectItems(providers, env, settings);
-  return new Response(buildIcs(items, { tz: settings.timezone }), {
+  return new Response(buildIcs(items, { calName: tr(settings, 'calendar.ics_name'), tz: settings.timezone }), {
     headers: {
       'content-type': 'text/calendar; charset=utf-8',
       'cache-control': 'private, max-age=300',
