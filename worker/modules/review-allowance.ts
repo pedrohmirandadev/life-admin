@@ -9,7 +9,7 @@
 import { all } from '../core/db.ts';
 import { addDays, daysInMonth, lastDayOfMonth, parseDate, weekday } from '../core/dates.ts';
 import { computePlan, storedCdi } from './goals.ts';
-import { matchBillPayments, type MatchTx } from './review-match.ts';
+import { matchBillPayments, type MatchTx, type UnmatchedBill } from './review-match.ts';
 import { listBills } from './finance-data.ts';
 import type { Env } from '../env.ts';
 import type { Allowance, AllowanceLine, Bill, Goal, ISODate, MonthKey, Minor, Settings } from '../../shared/types.ts';
@@ -62,14 +62,17 @@ export function goalDeposit(goal: Goal, contributions: Contribution[], month: Mo
 }
 
 // ---------------------------------------------------------------- commitments (pure)
+/** income(M) = (monthly income bills, or settings.monthlyIncomeMinor when there are none) + Σ floor(yearly income / 12); null when there is nothing. */
+const incomeOf = (monthly: Minor | null, yearly: Minor): Minor | null => (monthly === null && yearly === 0 ? null : (monthly ?? 0) + yearly);
+
 export function commitmentsOf(data: Pick<AllowanceData, 'monthlyIncomeMinor' | 'bills' | 'goals' | 'contributions' | 'cdi'>, month: MonthKey): MonthCommitments {
   const end = lastDayOfMonth(month);
   const lines: AllowanceLine[] = [];
-  let income = 0, incomeBills = 0;
+  let monthlyIncome = 0, monthlyBills = 0, yearlyIncome = 0;
   for (const b of data.bills) {
     if (!b.active || b.start_date > end) continue;
     const perMonth = b.interval_months === 12 ? Math.floor(b.amount_minor / 12) : b.amount_minor;
-    if (b.kind === 'income') { income += perMonth; incomeBills++; continue; }
+    if (b.kind === 'income') { if (b.interval_months === 12) yearlyIncome += perMonth; else { monthlyIncome += perMonth; monthlyBills++; } continue; }
     lines.push({
       label_key: b.interval_months === 12 ? 'review.line.yearly' : b.kind === 'subscription' ? 'review.line.subscription' : 'review.line.bill',
       label_vars: { name: b.payee }, amount_minor: perMonth,
@@ -80,23 +83,43 @@ export function commitmentsOf(data: Pick<AllowanceData, 'monthlyIncomeMinor' | '
     if (amount > 0) lines.push({ label_key: 'review.line.goal', label_vars: { name: g.name }, amount_minor: amount });
   }
   return {
-    income_minor: incomeBills > 0 ? income : data.monthlyIncomeMinor ?? null,
+    income_minor: incomeOf(monthlyBills > 0 ? monthlyIncome : data.monthlyIncomeMinor ?? null, yearlyIncome),
     lines,
     committed_minor: lines.reduce((s, l) => s + l.amount_minor, 0),
   };
 }
 
 // ---------------------------------------------------------------- spending (pure)
-/** Transaction ids that are the payment of a bill occurrence, over the whole loaded window. */
-export function matchedPayments(data: AllowanceData, from: ISODate, to: ISODate): Set<string> {
+interface Prep { matched: Set<string>; unmatched: UnmatchedBill[]; spentByDay: Map<ISODate, Minor>; commit: Map<MonthKey, MonthCommitments> }
+const preps = new WeakMap<AllowanceData, Prep>();
+
+/** Everything derived from the loaded data once per request: the matched payments, spending per day, commitments per month. */
+export function prepOf(data: AllowanceData): Prep {
+  let p = preps.get(data);
+  if (p) return p;
+  let lo = '', hi = '';
+  for (const t of data.txs) { if (!lo || t.date < lo) lo = t.date; if (!hi || t.date > hi) hi = t.date; }
   const candidates: MatchTx[] = data.txs.filter((t) => t.kind === 'expense' && t.amount_minor < 0);
-  return matchBillPayments(data.bills, candidates, from, to).matched;
+  const m = lo ? matchBillPayments(data.bills, candidates, lo, hi) : { matched: new Set<string>(), unmatched: [] };
+  const matched = m.matched;
+  const spentByDay = new Map<ISODate, Minor>();
+  for (const t of data.txs) if (t.kind === 'expense' && !matched.has(t.id)) spentByDay.set(t.date, (spentByDay.get(t.date) ?? 0) - t.amount_minor);
+  p = { matched, unmatched: m.unmatched, spentByDay, commit: new Map() };
+  preps.set(data, p);
+  return p;
 }
 
-/** Positive = money spent: expense-category transactions in [from, to] minus unmatched-payments exclusions; refunds reduce it. */
-export function spentBetween(data: AllowanceData, matched: Set<string>, from: ISODate, to: ISODate): Minor {
+/** Transaction ids that are the payment of a bill occurrence (computed once per data set). */
+export const matchedPayments = (data: AllowanceData): Set<string> => prepOf(data).matched;
+
+/** Bill occurrences without a payment found, over the loaded window (the caller filters by week and age). */
+export const unmatchedBills = (data: AllowanceData): UnmatchedBill[] => prepOf(data).unmatched;
+
+/** Positive = money spent: expense-category transactions in [from, to] minus matched bill payments; refunds reduce it. */
+export function spentBetween(data: AllowanceData, from: ISODate, to: ISODate): Minor {
+  const byDay = prepOf(data).spentByDay;
   let total = 0;
-  for (const t of data.txs) if (t.kind === 'expense' && t.date >= from && t.date <= to && !matched.has(t.id)) total -= t.amount_minor;
+  for (let d = from; d <= to; d = addDays(d, 1)) total += byDay.get(d) ?? 0;
   return total;
 }
 
@@ -105,9 +128,8 @@ export function computeAllowance(data: AllowanceData, weekStart: ISODate): Allow
   const start = mondayOf(weekStart);
   const end = addDays(start, 6);
   const month = start.slice(0, 7);
-  const cache = new Map<MonthKey, MonthCommitments>();
-  const commit = (m: MonthKey): MonthCommitments => { let c = cache.get(m); if (!c) { c = commitmentsOf(data, m); cache.set(m, c); } return c; };
-  const matched = matchedPayments(data, addDays(mondaysOfMonth(month)[0] ?? start, -1), end);
+  const prep = prepOf(data);
+  const commit = (m: MonthKey): MonthCommitments => { let c = prep.commit.get(m); if (!c) { c = commitmentsOf(data, m); prep.commit.set(m, c); } return c; };
 
   const baseOf = (monday: ISODate): Minor => {
     let sum = 0;
@@ -121,7 +143,7 @@ export function computeAllowance(data: AllowanceData, weekStart: ISODate): Allow
   };
 
   const own = commit(month);
-  const spent = spentBetween(data, matched, start, end);
+  const spent = spentBetween(data, start, end);
   const free = own.income_minor === null ? null : own.income_minor - own.committed_minor;
   const base: Allowance = {
     week_start: start, week_end: end, month, income_minor: own.income_minor, committed: own.lines,
@@ -129,18 +151,16 @@ export function computeAllowance(data: AllowanceData, weekStart: ISODate): Allow
     status: 'no_income', gap_minor: 0,
   };
   if (free === null) return base;
+  // Over-committed: nothing to spend, no carry, never a negative allowance; the gap says why.
+  if (free < 0) return { ...base, base_minor: 0, available_minor: 0, left_minor: 0, status: 'over_committed', gap_minor: -free };
 
-  const overCommitted = free < 0;
   let carry = 0;
   for (const m of mondaysOfMonth(month)) {
     if (m >= start) break;
-    carry += (overCommitted ? 0 : baseOf(m)) - spentBetween(data, matched, m, addDays(m, 6));
+    carry += baseOf(m) - spentBetween(data, m, addDays(m, 6));
   }
-  const weekBase = overCommitted ? 0 : baseOf(start);
-  return {
-    ...base, base_minor: weekBase, carry_minor: carry, available_minor: weekBase + carry,
-    left_minor: weekBase + carry - spent, status: overCommitted ? 'over_committed' : 'ok', gap_minor: overCommitted ? -free : 0,
-  };
+  const weekBase = baseOf(start);
+  return { ...base, base_minor: weekBase, carry_minor: carry, available_minor: weekBase + carry, left_minor: weekBase + carry - spent, status: 'ok' };
 }
 
 /** The same week as it will look when it starts: nothing spent yet. */

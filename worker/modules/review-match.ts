@@ -39,23 +39,23 @@ export function matchBillPayments(bills: Bill[], txs: MatchTx[], from: ISODate, 
     const span = matchSpan(b);
     for (const due of occurrencesBetween(billSpec(b), addDays(from, -span), addDays(to, span))) occs.push({ bill: b, due, key: occs.length });
   }
-  const normPayee = new Map<string, string>();
-  const norm = (t: MatchTx): string => {
-    let n = normPayee.get(t.id);
-    if (n === undefined) { n = normalizePayee(t.payee); normPayee.set(t.id, n); }
-    return n;
+  // Index the transactions once: day number, normalised payee and |amount|, sorted by day for window lookups.
+  const idx = txs.map((t, i) => ({ i, day: dayNumber(t.date), norm: normalizePayee(t.payee), a: Math.abs(t.amount_minor) })).sort((x, y) => x.day - y.day);
+  const lower = (v: number): number => {
+    let lo = 0, hi = idx.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (idx[mid]!.day < v) lo = mid + 1; else hi = mid; }
+    return lo;
   };
   const pairs: { occ: number; tx: number; dd: number; da: number }[] = [];
   for (const o of occs) {
     const pattern = billPattern(o.bill);
     if (!pattern) continue;
-    const span = matchSpan(o.bill);
-    const due = dayNumber(o.due);
-    txs.forEach((t, i) => {
-      const dd = Math.abs(dayNumber(t.date) - due);
-      if (dd > span || !amountFits(t.amount_minor, o.bill.amount_minor) || !hasWords(norm(t), pattern)) return;
-      pairs.push({ occ: o.key, tx: i, dd, da: Math.abs(Math.abs(t.amount_minor) - o.bill.amount_minor) });
-    });
+    const span = matchSpan(o.bill), due = dayNumber(o.due), amount = o.bill.amount_minor;
+    for (let k = lower(due - span); k < idx.length && idx[k]!.day <= due + span; k++) {
+      const x = idx[k]!;
+      if (4 * x.a < 3 * amount || 4 * x.a > 5 * amount || !hasWords(x.norm, pattern)) continue; // cheap checks first
+      pairs.push({ occ: o.key, tx: x.i, dd: Math.abs(x.day - due), da: Math.abs(x.a - amount) });
+    }
   }
   pairs.sort((a, b) => a.dd - b.dd || a.da - b.da || a.occ - b.occ || a.tx - b.tx);
   const usedOcc = new Set<number>();

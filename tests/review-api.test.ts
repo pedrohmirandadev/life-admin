@@ -158,9 +158,10 @@ test('saved = net cat_savings transfers; goal contributions are not added', asyn
 test('unmatched bill is listed in tidy; future and matched ones are not', async () => {
   addBill(env, { payee: 'Energia', amount: 20000, day: 3 }); // due Wed 3 Dec, no payment
   addBill(env, { payee: 'Internet', amount: 9000, day: 4 });
-  addBill(env, { payee: 'Condominio', amount: 50000, day: 6 }); // after "today" (Fri 5 Dec)
+  addBill(env, { payee: 'Condominio', amount: 50000, day: 6 }); // still inside its +12 day payment window
   addTx(env, { date: '2025-12-04', amount: -9000, payee: 'Internet', category: 'cat_utilities' });
   addTx(env, { date: '2025-12-02', amount: -1500, payee: 'Misterio', category: 'cat_other' });
+  clock = new Date('2025-12-16T15:00:00Z'); // Energia: 3 Dec + 12 days < today; Condominio: 6 Dec + 12 = 18 Dec is not
   const w = (await call('GET', '/api/review/week?start=2025-12-01')).data;
   assert.deepEqual(w.tidy.unmatched_bills, [{ id: w.tidy.unmatched_bills[0].id, payee: 'Energia', due: '2025-12-03' }]);
   assert.equal(w.tidy.uncategorised_count, 1);
@@ -319,9 +320,19 @@ test('push text has no amounts and follows uiLanguage', async () => {
   ];
   pt.forEach(noAmounts);
   assert.ok(pt.some((n) => n.title === 'Sua revisão semanal está pronta'));
-  assert.ok(pt.some((n) => n.title === 'A revisão de Novembro está pronta'));
+  assert.ok(pt.some((n) => n.title === 'A revisão de novembro está pronta'));
   assert.ok(pt.some((n) => n.title === 'A revisão de 2025 está pronta'));
-  assert.ok(pt.every((n) => n.actions[0].label === 'Marcar como revisada'));
+  assert.ok(pt.every((n) => n.actions[0].label === 'Concluir revisão'));
+});
+
+test('by_category is net per category (refunds included) and sums to spent', async () => {
+  await setSetting(env, 'monthlyIncomeMinor', 310000);
+  addTx(env, { date: '2025-12-02', amount: -30000, payee: 'Mercado', category: 'cat_groceries' });
+  addTx(env, { date: '2025-12-03', amount: -9000, payee: 'Loja', category: 'cat_shopping' });
+  addTx(env, { date: '2025-12-04', amount: 12000, payee: 'Estorno Loja', category: 'cat_shopping' });
+  const w = (await call('GET', '/api/review/week?start=2025-12-01')).data;
+  assert.equal(w.by_category.reduce((s: number, c: Json) => s + c.spent_minor, 0), w.result.spent_minor);
+  assert.equal(w.result.spent_minor, 27000);
 });
 
 test('nudgeProvider is the review module and lists through the same rules', async () => {

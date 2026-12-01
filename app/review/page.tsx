@@ -117,7 +117,7 @@ function AllowanceCard({ a, title, preview = false }: { a: Allowance; title: str
       )}
       {a.status === 'over_committed' && (
         <>
-          <div className="big bad">{m.money(a.left_minor)}</div>
+          <div className="big">{m.money(0)}</div>
           <p>{t('review.allow.over_committed')}</p>
           <p className="muted">{t('review.allow.gap', { gap: m.money(a.gap_minor) })}</p>
         </>
@@ -125,7 +125,7 @@ function AllowanceCard({ a, title, preview = false }: { a: Allowance; title: str
       {a.status === 'ok' && (
         <>
           <div className={`big ${(a.left_minor ?? 0) < 0 ? 'bad' : ''}`}>{m.money(a.left_minor)}</div>
-          <p style={{ margin: '2px 0' }}>{t((a.left_minor ?? 0) < 0 ? 'review.allow.overspent' : 'review.allow.left_of', { available: m.money(a.available_minor) })}</p>
+          <p style={{ margin: '2px 0' }}>{t((a.left_minor ?? 0) < 0 ? 'review.allow.overspent' : 'review.allow.left_of', { available: m.money(Math.max(0, a.available_minor ?? 0)) })}</p>
           {!preview && <p className="muted" style={{ margin: '2px 0' }}>{t('review.allow.detail', { spent: m.money(a.spent_minor), carry: signed(m, a.carry_minor) })}</p>}
           {preview && a.carry_minor !== 0 && <p className="muted" style={{ margin: '2px 0' }}>{t('review.allow.carried', { carry: signed(m, a.carry_minor) })}</p>}
         </>

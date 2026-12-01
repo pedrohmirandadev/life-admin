@@ -11,9 +11,9 @@ import type { Router } from '../core/router.ts';
 import type { Env } from '../env.ts';
 import { computePlan } from './goals.ts';
 import { budgetStatuses, buildForecast } from './finance-insights.ts';
-import { matchBillPayments } from './review-match.ts';
+import { matchSpan } from './review-match.ts';
 import {
-  asPreview, computeAllowance, goalDeposit, loadAllowanceData, matchedPayments, mondayOf, mondaysOfMonth, allowanceFor,
+  asPreview, computeAllowance, goalDeposit, loadAllowanceData, matchedPayments, unmatchedBills, mondayOf, mondaysOfMonth, allowanceFor,
   type AllowanceData,
 } from './review-allowance.ts';
 import type {
@@ -46,7 +46,7 @@ function monthName(settings: Settings, month: MonthKey): string {
   const { y, m } = parseDate(`${month}-01`);
   const lang = settings.uiLanguage === 'pt-BR' ? 'pt-BR' : 'en-GB';
   const name = new Intl.DateTimeFormat(lang, { month: 'long', timeZone: 'UTC' }).format(new Date(Date.UTC(y, m - 1, 1)));
-  return name.charAt(0).toUpperCase() + name.slice(1);
+  return lang === 'pt-BR' ? name : name.charAt(0).toUpperCase() + name.slice(1);
 }
 
 interface CatTotal { category_id: string; category: string; kind: string; total: number }
@@ -92,8 +92,7 @@ async function warningFor(env: Env, settings: Settings, today: string, now: Date
   };
 }
 
-async function goalsFor(data: AllowanceData, settings: Settings, month: MonthKey): Promise<WeekReview['goals']> {
-  const currentMonth = todayIn(settings.timezone).slice(0, 7);
+async function goalsFor(data: AllowanceData, currentMonth: MonthKey, month: MonthKey): Promise<WeekReview['goals']> {
   return data.goals.filter((g) => g.status === 'active').map((g) => {
     const contributions = data.contributions.get(g.id) ?? [];
     const plan = computePlan(g, contributions, currentMonth, data.cdi);
@@ -113,17 +112,17 @@ async function buildWeek(env: Env, settings: Settings, providers: TimedItemProvi
   const result = computeAllowance(data, start);
   const next: Allowance = asPreview(computeAllowance(data, addDays(start, 7)));
 
-  const matched = matchedPayments(data, addDays(start, -1), end);
+  const matched = matchedPayments(data);
   const spentByCat = new Map<string, { category: string; spent: number }>();
   for (const t of data.txs) {
     if (t.kind !== 'expense' || t.date < start || t.date > end || matched.has(t.id)) continue;
     spentByCat.set(t.category_id, { category: t.category, spent: (spentByCat.get(t.category_id)?.spent ?? 0) - t.amount_minor });
   }
-  const by_category: CatSpend[] = [...spentByCat].filter(([, v]) => v.spent > 0).map(([category_id, v]) => ({ category_id, category: v.category, spent_minor: v.spent }))
+  const by_category: CatSpend[] = [...spentByCat].filter(([, v]) => v.spent !== 0).map(([category_id, v]) => ({ category_id, category: v.category, spent_minor: v.spent }))
     .sort((a, b) => b.spent_minor - a.spent_minor || a.category.localeCompare(b.category));
 
-  const payments = data.txs.filter((t) => t.kind === 'expense' && t.amount_minor < 0);
-  const unmatched_bills = matchBillPayments(data.bills, payments, start, end).unmatched.filter((u) => u.due <= today);
+  const spanOf = new Map(data.bills.map((b) => [b.id, matchSpan(b)]));
+  const unmatched_bills = unmatchedBills(data).filter((u) => u.due >= start && u.due <= end).filter((u) => addDays(u.due, spanOf.get(u.id) ?? 12) < today);
 
   const budgets = (await budgetStatuses(env, settings, month)).filter((b) => b.status === 'near' || b.status === 'over');
 
@@ -150,7 +149,7 @@ async function buildWeek(env: Env, settings: Settings, providers: TimedItemProvi
   return {
     start, end, result, next, by_category, budgets,
     warning: await warningFor(env, settings, today, now),
-    goals: await goalsFor(data, settings, month),
+    goals: await goalsFor(data, today.slice(0, 7), month),
     next7, tidy: { uncategorised, uncategorised_count: count?.n ?? 0, unmatched_bills }, watched,
     reviewed_at: await markOf(env, 'week', start),
   };

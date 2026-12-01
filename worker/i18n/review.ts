@@ -21,7 +21,7 @@ export const pt: Record<keyof typeof en, string> = {
   'review.push.month_body': 'Um olhar sobre o mês: gastos, metas e tudo o que você resolveu.',
   'review.push.year': 'A revisão de {year} está pronta',
   'review.push.year_body': 'O seu ano em resumo.',
-  'review.action.done': 'Marcar como revisada',
+  'review.action.done': 'Concluir revisão',
   'review.generic.health': 'Cuidados com a saúde',
   'review.generic.pet': 'Cuidados do pet',
 };
