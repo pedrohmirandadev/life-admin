@@ -1,6 +1,6 @@
 # v4 design: Weekly review with weekly allowance, Month and Year in review, Pets
 
-Status: ready for approval · 2026-11-30
+Status: approved · 2026-12-01 (user: "add option to see in portuguese and white mode and implement it all")
 
 ## Intent and the why
 The user wants the app to help day to day, not only to store things. Three additions:
@@ -26,6 +26,7 @@ on 1 January) a recap shows how it went.
 - **Pets are a kind of person** in the existing `people` list.
 - **Month and Year** recaps both exist.
 - Out: groceries and meals (later, maybe) and the journal (dropped).
+- Added at approval: an option to use the app **in Portuguese**, and a **light ("white") / dark mode** choice.
 
 ## Goals
 - `GET` a week, month or year review with every number already computed, in integer minor units.
@@ -206,7 +207,9 @@ Returns `WeekReview`:
   like anyone else, and adding a person offers "This is a pet".
 - **Health hub** (upkeep): the person picker includes pets. Pets are grouped under their name, after "Me" and the
   people.
-  - New `health_kind` value `'treatment'` (flea/tick, deworming, medication course). Generic title "Pet care".
+  - Pet treatments (flea/tick, deworming, medication) use `health_kind = 'other'`. *(Planning call: changing the
+    existing CHECK would mean rebuilding `upkeep_items`, which could cascade-delete the service log.)* Any pet item
+    with details off shows the generic title "Pet care" / "Cuidados do pet".
   - Pet items default to `show_details = 1`, so calendar titles read "Thor: vaccine". Pet health isn't sensitive,
     and the user can switch it off.
   - Pet templates by species:
@@ -217,14 +220,48 @@ Returns `WeekReview`:
   - Pet templates can only be applied to pets, and people templates only to people.
 - A pet's vet costs are logged in the upkeep log like any other upkeep (never in finance).
 
+### Language: English / Português (added at approval)
+- **Setting:** `uiLanguage: 'en' | 'pt-BR'`, default `'en'`, in Settings → Language. It is separate from `locale`,
+  which formats numbers and money. Picking Português also sets the date words to pt-BR (`lib/format.ts` uses the UI
+  language for dates).
+- **Client:** `lib/i18n.ts` exports the dictionaries `en` and `pt`, typed so that `pt` must have every key of `en`
+  (`const pt: Record<keyof typeof en, string>`), plus `translate(lang, key, vars?)` with `{name}` placeholders and
+  simple plurals (`key_one` / `key_other`). `useT()` from the app context returns `t(key, vars)` for the current
+  language. Switching language re-renders at once, with no reload, and is remembered on the server.
+- **Server text** seen by the user is translated with `worker/core/i18n.ts` (`tr(settings, key, vars)`):
+  - nudge titles and bodies, push texts, the review push texts;
+  - Apple Calendar event titles, including the generic health titles ("Consulta de saúde", "Vacina", …), so the
+    calendar follows the app language.
+  - It uses the same typed-dictionary rule.
+- **Static export:** there are no per-language routes. The language is applied at runtime.
+- **Out of scope (v4):** API validation error messages stay in English (they're rare and short), and so do Siri
+  replies and parsing. The translated texts are written by the builders (natural Brazilian Portuguese, not literal),
+  and a QA pass reads them.
+- **Tests:**
+  - every `en` key exists in `pt` (a type check plus a test);
+  - `translate` handles placeholders and plurals;
+  - a check script (`scripts/check-i18n.ts`, run in `npm run check`) fails if a `.tsx` file in `app/` or
+    `components/` contains literal English text between JSX tags or in common text props (`title=`, `label=`,
+    `placeholder=`), so no screen is left in English. It has an allowlist for brand names and symbols.
+
+### Appearance: System / Light / Dark (added at approval)
+- **Per device**, because the phone and a Mac may differ: `localStorage['la:theme']` = `'system' | 'light' |
+  'dark'`, default `system`. It is applied before first paint by a tiny inline script in `app/layout.tsx`, which
+  sets `<html data-theme>`, so there is no flash.
+- **CSS (`app/globals.css`):** the dark tokens apply under
+  `@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {…} }` **and** under
+  `:root[data-theme="dark"] {…}`. The same applies to the few component-level dark rules. `<meta name="theme-color">`
+  follows the active theme, so the iPhone status bar matches.
+- **UI:** Settings → Appearance with System / Light / Dark. If storage is blocked (private mode), it falls back to
+  System.
+
 ### Data (migration `0010_v4.sql`)
 - `ALTER TABLE people ADD COLUMN kind …`, `ADD COLUMN species …`.
 - `CREATE TABLE review_marks (period TEXT CHECK (period IN ('week','month','year')), key TEXT, reviewed_at TEXT,
   PRIMARY KEY (period, key))`.
-- `upkeep_items.health_kind` gains `'treatment'`. D1/SQLite can't alter a CHECK, so the builder checks whether 0007
-  has a CHECK on `health_kind`. If it does, the column is validated in code instead, or the table is rebuilt in the
-  migration with data copied. Builder's call; it must not lose data.
-- New settings (defaults): `allowanceCushionMinor: 0`, `reviewHour: 18`, `showAllowanceOnHome: true`.
+- No change to `upkeep_items.health_kind` (see Pets).
+- New settings (defaults): `allowanceCushionMinor: 0`, `reviewHour: 18`, `showAllowanceOnHome: true`,
+  `uiLanguage: 'en'`. The theme is per device, not a server setting.
 
 ### Ownership (parallel build)
 | Builder | Owns |
