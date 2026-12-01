@@ -63,7 +63,7 @@ test('week review shape, result and next preview', async () => {
   assert.equal(w.end, '2025-12-07');
   assert.equal(w.result.spent_minor, 12000); // the rent payment is committed, not spent
   assert.equal(w.result.base_minor, Math.floor(210000 * 7 / 31));
-  assert.deepEqual(w.by_category, [{ category: 'Groceries', spent_minor: 12000 }]);
+  assert.deepEqual(w.by_category, [{ category_id: 'cat_groceries', category: 'Groceries', spent_minor: 12000 }]);
   assert.equal(w.next.week_start, '2025-12-08');
   assert.equal(w.next.spent_minor, 0);
   assert.equal(w.next.carry_minor, w.result.left_minor);
@@ -103,7 +103,7 @@ test('month review shape and totals', async () => {
   assert.equal(m.month, '2025-11');
   assert.equal(m.spent_minor, 50000);
   assert.equal(m.income_minor, 500000);
-  assert.deepEqual(m.top_categories, [{ category: 'Groceries', spent_minor: 30000 }, { category: 'Eating out', spent_minor: 20000 }]);
+  assert.deepEqual(m.top_categories, [{ category_id: 'cat_groceries', category: 'Groceries', spent_minor: 30000 }, { category_id: 'cat_eating_out', category: 'Eating out', spent_minor: 20000 }]);
   assert.equal(m.weeks_total, 4); // Mondays 3, 10, 17, 24 Nov all ended
   assert.ok(m.weeks_within >= 0 && m.weeks_within <= 4);
   assert.equal((await call('GET', '/api/review/month?month=2025-13')).status, 400);
@@ -125,6 +125,7 @@ test('year review shape, best month and defaults', async () => {
   assert.equal(y.saved_minor, 350000);
   assert.equal(y.months[5].saved_minor, 250000);
   assert.equal(y.best_month, '2025-06');
+  assert.ok(y.top_categories.every((c: Json) => typeof c.category_id === 'string'));
   assert.equal(y.spent_minor, 40000);
   assert.equal(y.income_minor, 800000);
   assert.equal(y.house_fund, null);
@@ -326,4 +327,15 @@ test('push text has no amounts and follows uiLanguage', async () => {
 test('nudgeProvider is the review module and lists through the same rules', async () => {
   assert.equal(review.nudgeProvider.module, 'review');
   assert.ok(Array.isArray(await review.nudgeProvider.listNudges(env, await getSettings(env))));
+});
+
+test('category rows carry category_id; budgets_over rows are objects', async () => {
+  addTx(env, { date: '2025-11-06', amount: -30000, payee: 'Mercado', category: 'cat_groceries' });
+  env.DB.raw.prepare("INSERT INTO budgets (id, category_id, limit_minor, currency, rollover, start_month, created_at, updated_at) VALUES ('b1', 'cat_groceries', 1000, 'BRL', 0, '2025-01', 'x', 'x')").run();
+  const m = (await call('GET', '/api/review/month?month=2025-11')).data;
+  assert.equal(m.top_categories[0].category_id, 'cat_groceries');
+  assert.deepEqual(m.budgets_over, [{ category_id: 'cat_groceries', category: 'Groceries' }]);
+  addTx(env, { date: '2025-12-02', amount: -500, payee: 'Mercado', category: 'cat_groceries' });
+  const w = (await call('GET', '/api/review/week?start=2025-12-01')).data;
+  assert.equal(w.by_category[0].category_id, 'cat_groceries');
 });

@@ -6,6 +6,18 @@ import { useSearchParams } from 'next/navigation';
 import { del, get, post, put } from '../../lib/api';
 import { fmtDate, fmtMonth, relDay } from '../../lib/format';
 import type { Allowance, Category, MonthReview, Transaction, WeekReview, YearReview } from '../../shared/types';
+
+// v4 contract change: category rows carry category_id (the architect updates shared/types.ts at integration).
+type CatSpend = { category_id: string; category: string; spent_minor: number };
+type WeekData = Omit<WeekReview, 'by_category'> & { by_category: CatSpend[] };
+type MonthData = Omit<MonthReview, 'top_categories' | 'budgets_over'> & { top_categories: CatSpend[]; budgets_over: { category_id: string; category: string }[] };
+type YearData = Omit<YearReview, 'top_categories'> & { top_categories: CatSpend[] };
+
+/** Built-in categories are stored in English; translate by id, fall back to the stored name. */
+function useCatName(): (id: string, name: string) => string {
+  const t = useT();
+  return (id, name) => { const k = `money.cat.${id}`; const s = t(k); return s === k ? name : s; };
+}
 import { useApp, useT, type TFunction } from '../../components/app-context';
 import { str } from '../../components/FormDialog';
 import { Bar, Chip, Columns, Empty, ErrorCard, Group, Loading, MODULE_ICON, PageHeader, Row, Section, Segmented, useLoad, useMoney } from '../../components/ui';
@@ -143,14 +155,15 @@ function Warnings({ w }: { w: WeekReview['warning'] }) {
   return <Group>{rows}</Group>;
 }
 
-function Tidy({ w, categories, reload }: { w: WeekReview; categories: Category[]; reload: () => void }) {
+function Tidy({ w, categories, reload }: { w: WeekData; categories: Category[]; reload: () => void }) {
   const t = useT();
+  const cat = useCatName();
   const m = useMoney();
   const { openForm, toast } = useApp();
   const pick = (tx: Transaction): void => openForm({
     title: tx.payee || tx.category || t('review.tidy.pick'),
     intro: `${fmtDate(tx.date)} · ${m.money(tx.amount_minor)}. ${t('review.tidy.hint')}`,
-    fields: [{ name: 'category_id', label: t('review.tidy.category'), type: 'select', value: tx.category_id, options: categories.map((c) => ({ value: c.id, label: c.name })) }],
+    fields: [{ name: 'category_id', label: t('review.tidy.category'), type: 'select', value: tx.category_id, options: categories.map((c) => ({ value: c.id, label: cat(c.id, c.name) })) }],
     submitLabel: t('common.save'),
     onSubmit: async (v) => { await put(`/api/transactions/${tx.id}`, { category_id: str(v.category_id) }); toast(t('common.saved')); reload(); },
   });
@@ -175,11 +188,12 @@ function Tidy({ w, categories, reload }: { w: WeekReview; categories: Category[]
 
 function WeekView({ start, onGo }: { start: string | null; onGo: (key: string) => void }) {
   const t = useT();
+  const cat = useCatName();
   const m = useMoney();
   const { today } = useApp();
   const { data, error, reload } = useLoad(async () => {
     const [week, cats] = await Promise.all([
-      get<WeekReview>(`/api/review/week${start ? `?start=${start}` : ''}`),
+      get<WeekData>(`/api/review/week${start ? `?start=${start}` : ''}`),
       get<{ categories: Category[] }>('/api/categories'),
     ]);
     return { week, categories: cats.categories };
@@ -208,7 +222,7 @@ function WeekView({ start, onGo }: { start: string | null; onGo: (key: string) =
 
           <Section title={t('review.sec.spending')} />
           <Group>
-            {w.by_category.length ? w.by_category.map((c) => <Row key={c.category} title={c.category} value={m.money(c.spent_minor)} />) : <Empty>{t('review.spending.none')}</Empty>}
+            {w.by_category.length ? w.by_category.map((c) => <Row key={c.category_id} title={cat(c.category_id, c.category)} value={m.money(c.spent_minor)} />) : <Empty>{t('review.spending.none')}</Empty>}
           </Group>
 
           {w.budgets.length > 0 && (
@@ -217,7 +231,7 @@ function WeekView({ start, onGo }: { start: string | null; onGo: (key: string) =
               <Group>
                 {w.budgets.map((b) => (
                   <div key={b.budget_id} className="cell"><div className="cell-body" style={{ display: 'block' }}>
-                    <div className="row"><span>{b.category}</span><span className={b.status === 'over' ? 'bad' : ''}>{t('review.budget.of', { spent: m.short(b.spent_minor), available: m.short(b.available_minor) })}</span></div>
+                    <div className="row"><span>{cat(b.category_id, b.category)}</span><span className={b.status === 'over' ? 'bad' : ''}>{t('review.budget.of', { spent: m.short(b.spent_minor), available: m.short(b.available_minor) })}</span></div>
                     <Bar value={b.available_minor > 0 ? b.spent_minor / b.available_minor : 1} tone={b.status === 'over' ? 'bad' : 'warn'} />
                   </div></div>
                 ))}
@@ -267,15 +281,16 @@ function WeekView({ start, onGo }: { start: string | null; onGo: (key: string) =
 // ---------------------------------------------------------------- month
 const AREA_KEY = { home: 'review.area.home', car: 'review.area.car', health: 'review.area.health', other: 'review.area.other' } as const;
 
-function TopCategories({ rows }: { rows: { category: string; spent_minor: number }[] }) {
+function TopCategories({ rows }: { rows: CatSpend[] }) {
   const t = useT();
+  const cat = useCatName();
   const m = useMoney();
   const max = Math.max(1, ...rows.map((r) => r.spent_minor));
   return (
     <Group>
       {rows.length ? rows.map((c) => (
-        <div key={c.category} className="cell"><div className="cell-body" style={{ display: 'block' }}>
-          <div className="row"><span>{c.category}</span><span>{m.money(c.spent_minor)}</span></div>
+        <div key={c.category_id} className="cell"><div className="cell-body" style={{ display: 'block' }}>
+          <div className="row"><span>{cat(c.category_id, c.category)}</span><span>{m.money(c.spent_minor)}</span></div>
           <Bar value={c.spent_minor / max} />
         </div></div>
       )) : <Empty>{t('review.spending.none')}</Empty>}
@@ -285,9 +300,10 @@ function TopCategories({ rows }: { rows: { category: string; spent_minor: number
 
 function MonthView({ month, onGo }: { month: string | null; onGo: (key: string) => void }) {
   const t = useT();
+  const cat = useCatName();
   const m = useMoney();
   const { today } = useApp();
-  const { data, error, reload } = useLoad(() => get<MonthReview>(`/api/review/month${month ? `?month=${month}` : ''}`), [month]);
+  const { data, error, reload } = useLoad(() => get<MonthData>(`/api/review/month${month ? `?month=${month}` : ''}`), [month]);
   if (error) return <ErrorCard error={error} retry={reload} />;
   if (!data) return <Loading />;
   const r = data;
@@ -313,7 +329,7 @@ function MonthView({ month, onGo }: { month: string | null; onGo: (key: string) 
           {r.budgets_over.length > 0 && (
             <>
               <Section title={t('review.sec.budgets_over')} />
-              <Group>{r.budgets_over.map((c) => <Row key={c} icon="money" color="var(--red)" title={c} href="/money/budgets" />)}</Group>
+              <Group>{r.budgets_over.map((c) => <Row key={c.category_id} icon="money" color="var(--red)" title={cat(c.category_id, c.category)} href="/money/budgets" />)}</Group>
             </>
           )}
 
@@ -366,7 +382,7 @@ function YearView({ year, onGo }: { year: string | null; onGo: (key: string) => 
   const t = useT();
   const m = useMoney();
   const { today } = useApp();
-  const { data, error, reload } = useLoad(() => get<YearReview>(`/api/review/year${year ? `?year=${year}` : ''}`), [year]);
+  const { data, error, reload } = useLoad(() => get<YearData>(`/api/review/year${year ? `?year=${year}` : ''}`), [year]);
   if (error) return <ErrorCard error={error} retry={reload} />;
   if (!data) return <Loading />;
   const r = data;

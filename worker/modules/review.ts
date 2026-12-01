@@ -58,11 +58,17 @@ const categoryTotals = (env: Env, from: string, to: string): Promise<CatTotal[]>
        FROM transactions t JOIN categories c ON c.id = t.category_id
       WHERE t.deleted_at IS NULL AND t.date >= ? AND t.date <= ? GROUP BY t.category_id, c.name, c.kind`, from, to);
 
-function summarise(rows: CatTotal[]): { spent_minor: number; income_minor: number; saved_minor: number; top_categories: { category: string; spent_minor: number }[] } {
+/** v4 contract change (orchestrator): category rows carry `category_id` so the app can translate built-in names. */
+export interface CatSpend { category_id: string; category: string; spent_minor: number }
+export type WeekReviewOut = Omit<WeekReview, 'by_category'> & { by_category: CatSpend[] };
+export type MonthReviewOut = Omit<MonthReview, 'top_categories' | 'budgets_over'> & { top_categories: CatSpend[]; budgets_over: { category_id: string; category: string }[] };
+export type YearReviewOut = Omit<YearReview, 'top_categories'> & { top_categories: CatSpend[] };
+
+function summarise(rows: CatTotal[]): { spent_minor: number; income_minor: number; saved_minor: number; top_categories: CatSpend[] } {
   let spent = 0, income = 0, saved = 0;
-  const cats: { category: string; spent_minor: number }[] = [];
+  const cats: CatSpend[] = [];
   for (const r of rows) {
-    if (r.kind === 'expense') { spent -= r.total; cats.push({ category: r.category, spent_minor: -r.total }); }
+    if (r.kind === 'expense') { spent -= r.total; cats.push({ category_id: r.category_id, category: r.category, spent_minor: -r.total }); }
     else if (r.kind === 'income') income += r.total;
     else if (r.category_id === 'cat_savings') saved -= r.total; // money moved out of the account = saved
   }
@@ -95,7 +101,7 @@ async function goalsFor(data: AllowanceData, settings: Settings, month: MonthKey
   });
 }
 
-async function buildWeek(env: Env, settings: Settings, providers: TimedItemProvider[], startIn: string | null, now: Date): Promise<WeekReview> {
+async function buildWeek(env: Env, settings: Settings, providers: TimedItemProvider[], startIn: string | null, now: Date): Promise<WeekReviewOut> {
   const today = todayIn(settings.timezone, now);
   if (startIn !== null && !isValidDate(startIn)) throw badRequest('start must be YYYY-MM-DD');
   const start = mondayOf(startIn ?? today);
@@ -108,12 +114,12 @@ async function buildWeek(env: Env, settings: Settings, providers: TimedItemProvi
   const next: Allowance = asPreview(computeAllowance(data, addDays(start, 7)));
 
   const matched = matchedPayments(data, addDays(start, -1), end);
-  const spentByCat = new Map<string, number>();
+  const spentByCat = new Map<string, { category: string; spent: number }>();
   for (const t of data.txs) {
     if (t.kind !== 'expense' || t.date < start || t.date > end || matched.has(t.id)) continue;
-    spentByCat.set(t.category, (spentByCat.get(t.category) ?? 0) - t.amount_minor);
+    spentByCat.set(t.category_id, { category: t.category, spent: (spentByCat.get(t.category_id)?.spent ?? 0) - t.amount_minor });
   }
-  const by_category = [...spentByCat].filter(([, v]) => v > 0).map(([category, spent_minor]) => ({ category, spent_minor }))
+  const by_category: CatSpend[] = [...spentByCat].filter(([, v]) => v.spent > 0).map(([category_id, v]) => ({ category_id, category: v.category, spent_minor: v.spent }))
     .sort((a, b) => b.spent_minor - a.spent_minor || a.category.localeCompare(b.category));
 
   const payments = data.txs.filter((t) => t.kind === 'expense' && t.amount_minor < 0);
@@ -166,7 +172,7 @@ async function upkeepDone(env: Env, settings: Settings, from: string, to: string
   });
 }
 
-async function buildMonth(env: Env, settings: Settings, monthIn: string | null, now: Date): Promise<MonthReview> {
+async function buildMonth(env: Env, settings: Settings, monthIn: string | null, now: Date): Promise<MonthReviewOut> {
   const today = todayIn(settings.timezone, now);
   if (monthIn !== null && !isValidMonth(monthIn)) throw badRequest('month must be YYYY-MM');
   const month = monthIn ?? addMonthsToKey(today.slice(0, 7), -1);
@@ -204,14 +210,14 @@ async function buildMonth(env: Env, settings: Settings, monthIn: string | null, 
 
   return {
     month, ...sum, weeks_within, weeks_total,
-    budgets_over: (await budgetStatuses(env, settings, month)).filter((b) => b.status === 'over').map((b) => b.category),
+    budgets_over: (await budgetStatuses(env, settings, month)).filter((b) => b.status === 'over').map((b) => ({ category_id: b.category_id, category: b.category })),
     goals, upkeep_done: await upkeepDone(env, settings, from, to), watched, birthdays,
     reviewed_at: await markOf(env, 'month', month),
   };
 }
 
 // ---------------------------------------------------------------- year
-async function buildYear(env: Env, settings: Settings, yearIn: string | null, now: Date): Promise<YearReview> {
+async function buildYear(env: Env, settings: Settings, yearIn: string | null, now: Date): Promise<YearReviewOut> {
   const today = todayIn(settings.timezone, now);
   if (yearIn !== null && !isYear(yearIn)) throw badRequest('year must be YYYY');
   const year = yearIn ?? String(Number(today.slice(0, 4)) - 1);
