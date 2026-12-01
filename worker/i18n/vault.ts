@@ -1,9 +1,57 @@
-// Server words (nudges, pushes, TimedItem / calendar titles) for "vault". Owner: vault-builder. Keys start with "vault.".
+// Server words (TimedItem / calendar titles) for "vault". Owner: vault-builder. Keys start with "vault.".
 // Add a key to `en` and the same key to `pt`; use it with `tr(settings, 'vault.some_key', { name })`.
 // Never put amounts or vault/health details into texts that reach a push or the calendar.
 
 export const en = {
+  'vault.type.passport': 'Passport',
+  'vault.type.national_id': 'ID card',
+  'vault.type.drivers_licence': 'Driver\'s licence',
+  'vault.type.visa': 'Visa / residence permit',
+  'vault.type.insurance': 'Insurance policy',
+  'vault.type.vehicle': 'Vehicle registration',
+  'vault.type.warranty': 'Warranty',
+  'vault.type.contract': 'Contract / lease',
+  'vault.type.receipt': 'Receipt',
+  'vault.type.other': 'Document',
+  'vault.type_lc.passport': 'passport',
+  'vault.type_lc.national_id': 'id card',
+  'vault.type_lc.drivers_licence': 'driver\'s licence',
+  'vault.type_lc.visa': 'visa / residence permit',
+  'vault.type_lc.insurance': 'insurance policy',
+  'vault.type_lc.vehicle': 'vehicle registration',
+  'vault.type_lc.warranty': 'warranty',
+  'vault.type_lc.contract': 'contract / lease',
+  'vault.type_lc.receipt': 'receipt',
+  'vault.type_lc.other': 'document',
+  'vault.title_expires': '{type} expires{who}',
+  'vault.title_renewal': 'Start {type} renewal{who}',
+  'vault.pk.expired': 'This Face ID setup expired — try again',
+  'vault.pk.duplicate': 'This passkey is already added',
 } as const;
 
 export const pt: Record<keyof typeof en, string> = {
+  'vault.type.passport': 'Passaporte',
+  'vault.type.national_id': 'RG',
+  'vault.type.drivers_licence': 'CNH',
+  'vault.type.visa': 'Visto / autorização de residência',
+  'vault.type.insurance': 'Apólice de seguro',
+  'vault.type.vehicle': 'Documento do veículo (CRLV)',
+  'vault.type.warranty': 'Garantia',
+  'vault.type.contract': 'Contrato / aluguel',
+  'vault.type.receipt': 'Comprovante',
+  'vault.type.other': 'Documento',
+  'vault.type_lc.passport': 'passaporte',
+  'vault.type_lc.national_id': 'RG',
+  'vault.type_lc.drivers_licence': 'CNH',
+  'vault.type_lc.visa': 'visto / autorização de residência',
+  'vault.type_lc.insurance': 'apólice de seguro',
+  'vault.type_lc.vehicle': 'documento do veículo',
+  'vault.type_lc.warranty': 'garantia',
+  'vault.type_lc.contract': 'contrato / aluguel',
+  'vault.type_lc.receipt': 'comprovante',
+  'vault.type_lc.other': 'documento',
+  'vault.title_expires': '{type} vence{who}',
+  'vault.title_renewal': 'Começar a renovar {type}{who}',
+  'vault.pk.expired': 'Esta configuração do Face ID expirou — tente novamente',
+  'vault.pk.duplicate': 'Esta chave de acesso já foi adicionada',
 };

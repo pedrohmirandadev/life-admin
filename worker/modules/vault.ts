@@ -6,6 +6,7 @@ import { json, readJson, str, int, oneOf, badRequest, notFound, HttpError, type 
 import { all, first, run, newId, nowIso } from '../core/db.ts';
 import { isValidDate, addDays } from '../core/dates.ts';
 import { makeItem, nineAm, type TimedItemProvider } from '../core/timed-items.ts';
+import { tr } from '../core/i18n.ts';
 import type { Router } from '../core/router.ts';
 import type { Env } from '../env.ts';
 import type { DocTypeInfo, DocTypeKey, PrfEntry, TimedItem, VaultDoc } from '../../shared/types.ts';
@@ -202,18 +203,19 @@ export const provider: TimedItemProvider = {
     for (const d of docs) {
       if (!d.expiry_date) continue;
       const t = DOC_TYPES[d.type] ?? DOC_TYPES.other;
+      const typeKey = DOC_TYPES[d.type] ? d.type : 'other';
       const who = d.owner_name ? ` (${d.owner_name.split(/\s+/)[0]})` : '';
       const lead = d.lead_days ?? t.leadDays;
       if (lead > 0) {
         items.push(makeItem({
           module: 'vault', entityId: d.id, kind: 'doc_renewal_start',
-          title: `Start ${t.label.toLowerCase()} renewal${who}`, date: addDays(d.expiry_date, -lead),
+          title: tr(settings, 'vault.title_renewal', { type: tr(settings, `vault.type_lc.${typeKey}`), who }), date: addDays(d.expiry_date, -lead),
           tz: settings.timezone, alertsMinutesBefore: [nineAm(0)], updatedAt: d.updated_at,
         }));
       }
       items.push(makeItem({
         module: 'vault', entityId: d.id, kind: 'doc_expiry',
-        title: `${t.label} expires${who}`, date: d.expiry_date,
+        title: tr(settings, 'vault.title_expires', { type: tr(settings, `vault.type.${typeKey}`), who }), date: d.expiry_date,
         tz: settings.timezone, alertsMinutesBefore: [nineAm(1)], updatedAt: d.updated_at,
       }));
     }

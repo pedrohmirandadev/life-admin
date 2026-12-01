@@ -3,6 +3,11 @@
 
 import { get, post } from './api.ts';
 import type { PasskeyInfo, PrfEntry } from '../shared/types.ts';
+import { translate } from './i18n/index.ts';
+import { dateLanguage } from './format.ts';
+
+// Messages follow the UI language the app shell set (same source as the date words).
+const msg = (key: string): string => translate(dateLanguage(), key);
 
 export function bytesToB64url(bytes: ArrayBuffer | Uint8Array): string {
   const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
@@ -68,8 +73,8 @@ export const passkeysSupported = (): boolean => typeof window !== 'undefined' &&
 
 /** Safari reports a refused gesture, a timeout and a user cancel all as NotAllowedError, so say so honestly. */
 function explain(e: unknown): Error {
-  if (e instanceof DOMException && (e.name === 'NotAllowedError' || e.name === 'AbortError')) return new Error('Face ID didn’t start or was cancelled — try again');
-  return e instanceof Error ? e : new Error('Face ID failed');
+  if (e instanceof DOMException && (e.name === 'NotAllowedError' || e.name === 'AbortError')) return new Error(msg('vault.pk.cancelled'));
+  return e instanceof Error ? e : new Error(msg('vault.pk.failed'));
 }
 
 /** Options fetched ahead of the tap, so `navigator.credentials.*` runs inside the user gesture (Safari). */
@@ -113,7 +118,7 @@ export function shouldOfferFaceId(i: {
 
 /** Create a passkey (Face ID / Touch ID) and store its public key on the server. */
 export async function registerPasskey(label: string, prepared?: Prepared): Promise<PasskeyInfo> {
-  if (!passkeysSupported()) throw new Error('This browser does not support passkeys');
+  if (!passkeysSupported()) throw new Error(msg('vault.pk.unsupported'));
   // Use options fetched before the tap when they are fresh; otherwise fetch now (may cost the gesture on Safari).
   const p = prepared && !isStale(prepared) ? prepared : await prepareRegistration();
   const challenge_id = p.challenge_id, options = p.options as CreationJson;
@@ -132,7 +137,7 @@ export async function registerPasskey(label: string, prepared?: Prepared): Promi
 
 /** Sign in with a passkey; the server sets the same session cookie as the password login. */
 export async function loginWithPasskey(prepared?: Prepared): Promise<void> {
-  if (!passkeysSupported()) throw new Error('This browser does not support passkeys');
+  if (!passkeysSupported()) throw new Error(msg('vault.pk.unsupported'));
   const p = prepared && !isStale(prepared) ? prepared : await prepareLogin();
   const challenge_id = p.challenge_id, options = p.options as RequestJson;
   let cred: PublicKeyCredential;
