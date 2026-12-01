@@ -77,7 +77,7 @@ all linked to **Apple Calendar**.
 - v4 **Português**: `settings.uiLanguage` (`'en' | 'pt-BR'`, default en), separate from `locale` (numbers/money). Client
   words in `lib/i18n/<module>.ts` via `useT()`; server words (nudges, pushes, calendar titles) in `worker/i18n/<module>.ts`
   via `tr(settings, key)`; dates follow the UI language. `scripts/check-i18n.ts` keeps literal English out of screens.
-  API error messages and Siri stay English.
+  API error messages and Siri stay English (except `/api/siri/wallet` replies).
 - v4 **Appearance**: System / Light / Dark per device (`localStorage['la:theme']`, `lib/theme.ts`), applied before
   first paint as `<html data-theme>`; dark CSS rules use both the guarded media query and `[data-theme="dark"]`.
 - v4.2 **Apple Pay** → Shortcuts 'Transação/Carteira' automation → `/api/siri/wallet` (structured; merchant verbatim;

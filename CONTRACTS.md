@@ -729,7 +729,8 @@ export function walletAccount(input: unknown): 'acc_card' | 'acc_main' | null;
 export function cleanWalletText(input: unknown, max: number): string | null;
 ```
 - `parseWalletAmount` — BRL only, integer minor units, never float multiplication:
-  - number: not finite → `invalid`; ≤ 0 → `zero`; otherwise `String(n)` is parsed (`45.9` → 4590, `1234.56` → 123456);
+  - number: not finite or negative → `invalid`; 0 → `zero`; otherwise `String(n)` must match `/^\d+(\.\d{1,2})?$/`
+    (else `invalid`: `1.234`, `0.001`, `1e+21`) and is then parsed (`45.9` → 4590, `1234.56` → 123456);
   - string: trimmed; empty → `missing`; the raw string matching `/US\$|€|£|¥|(^|[^R])\$|\b(?!BRL\b)[A-Z]{3}\b/` →
     `foreign` (any marker other than `R$`: `US$`, `$`, `€`, `£`, `¥`, or a 3-letter ISO code other than `BRL`); then
     `BRL` is removed and the rest goes to `parseAmountToken` (a throw → `invalid`; 0 → `zero`): `"R$ 1.234,56"` (normal
@@ -737,7 +738,7 @@ export function cleanWalletText(input: unknown, max: number): string | null;
     case-sensitive, exactly as the regex: a lower-case code (`"eur 5,00"`) is not `foreign` and fails parsing as
     `invalid` instead (reply `calendar.wallet.invalid_amount`) — nothing is saved either way;
   - any other type (absent, `null`, boolean, object) → `missing`.
-- `walletAccount` — the input is lower-cased and accents are stripped first. `undefined`, `null` or `''` →
+- `walletAccount` — the input is trimmed, lower-cased and accents are stripped first. `undefined`, `null` or `''` →
   `'acc_card'` (the default); `credito` · `credit` · `card` · `cartao` → `'acc_card'`; `debito` · `debit` · `main` ·
   `conta` → `'acc_main'` (so `Crédito`, `cartão`, `débito` match); anything else → `null`.
 - `cleanWalletText` — a non-string or an empty result → `null`; otherwise trimmed, inner whitespace collapsed to one
@@ -759,15 +760,22 @@ export function cleanWalletText(input: unknown, max: number): string | null;
      `invalid_amount` / `zero_amount` / `foreign` (the Wallet glitch "empty merchant, amount 0" ends here);
   3. `walletAccount(account)` is `null` → `calendar.wallet.bad_account`;
   4. the account row is missing or archived → `calendar.wallet.no_account`.
-- **Dedupe (automation retries), 180 s:** a row with the same `account_id`, the same `amount_minor` (`-minor`), the same
-  `COALESCE(payee, '')`, `note LIKE 'Apple Pay%'`, `deleted_at IS NULL` and `created_at` within the last 180 seconds →
-  reply `ok: true` with the normal saved speech for that row and `data.duplicate = true`; nothing is inserted. The same
-  purchase 4 minutes later is a second row. Known limitation: two genuine identical purchases on one account within
-  180 s (e.g. two transit taps) are saved once.
+- **Dedupe (automation retries), atomic:**
+  - The insert passes `linkedRef = applepay:<accountId>:<minor>:<sha256hex(payee ?? '')>:<floor(now_ms / 180000)>`
+    (`transactions.linked_ref` is UNIQUE). A unique-constraint hit → re-select that row and reply as a duplicate.
+  - Before inserting, a 180 s lookup still catches retries that cross a slot boundary: a row with the same
+    `account_id`, the same `amount_minor` (`-minor`), the same `COALESCE(payee, '')`, `note LIKE 'Apple Pay%'`,
+    `deleted_at IS NULL`, `date >= yesterday` (in `settings.timezone`) and `created_at` within the last 180 seconds.
+  - Duplicate reply: `ok: true`, `speech = tr(settings, 'calendar.wallet.duplicate', { amount, category })` for that row
+    (no allowance sentence), `data.duplicate = true`; nothing is inserted. The same purchase 4 minutes later is a
+    second row.
+  - Known limitation: two genuine identical purchases on the same account within the window are recorded once; the
+    duplicate reply tells the user to add the other one in the app.
 - **Insert** with `finance.insertTransaction`: `amountMinor = -minor`; `payee = cleanWalletText(merchant, 120)` stored
   verbatim, `null` when empty (`POSTO 7 IPIRANGA`, `99FOOD`, `PADARIA REAL`, `CASA DE CARNES` are kept as sent);
   `categoryId = finance.guessCategory(env, payee ?? '', -minor)`; `date = todayIn(settings.timezone)`;
-  `note = 'Apple Pay · <card>'` with `card = cleanWalletText(card, 60)`, or `'Apple Pay'` without a card.
+  `note = 'Apple Pay · <card>'` with `card = cleanWalletText(card, 60)`, or `'Apple Pay'` without a card;
+  `linkedRef` as in Dedupe.
 - **Reply** (`ShortcutReply`; words in `settings.uiLanguage`, money via `speakMoney(minor, settings)` in `settings.locale`):
   - `speech` = `tr(settings, 'calendar.wallet.saved', { amount: speakMoney(minor), category })`, where `category =
     categoryLabel(settings, categoryId, name)`. Then, when `allowanceFor(env, settings, mondayOf(today))` has status
@@ -776,14 +784,16 @@ export function cleanWalletText(input: unknown, max: number): string | null;
     from the allowance call → no extra sentence.
   - `data` = `{ transaction_id: string; amount_minor: Minor /* -minor */; category_id: string; account_id: 'acc_card' |
     'acc_main'; duplicate: boolean; left_minor?: Minor }` — `left_minor` is present **only when the allowance status is
-    `ok`**.
+    `ok`** (never on a duplicate).
 - **Keys** (`worker/i18n/calendar.ts`, `en` + `pt`): `calendar.wallet.saved` (`{amount}`, `{category}`),
+  `calendar.wallet.duplicate` (`{amount}`, `{category}`),
   `calendar.wallet.left` (`{amount}`), `calendar.wallet.over` (`{amount}`), `calendar.wallet.missing_amount`,
   `calendar.wallet.invalid_amount`, `calendar.wallet.zero_amount`, `calendar.wallet.foreign`,
   `calendar.wallet.bad_account`, `calendar.wallet.no_account`, `calendar.wallet.bad_request`. pt copy: saved
   "Salvo: {amount} · {category}.", left "Ainda pode gastar {amount} nesta semana.", over "Passou {amount} do limite desta
-  semana.", zero_amount "O valor veio zerado; nada foi salvo.", foreign "Compra em outra moeda: lance manualmente no
-  app.", bad_account "Conta desconhecida: use credito ou debito.", no_account "Não encontrei essa conta no app.";
+  semana.", duplicate "Já registrado há pouco: {amount} · {category}. Se foi outra compra, lance no app.",
+  zero_amount "O valor veio zerado; nada foi salvo.", foreign "Compra em outra moeda: lance manualmente no app.",
+  bad_account "Conta desconhecida: use credito ou debito.", no_account "Não encontrei essa conta no app.";
   missing_amount / invalid_amount / bad_request short, natural pt (en equivalents in `en`).
 - **Exception to the v4 rule "Siri replies stay English":** `/api/siri/wallet` replies follow `settings.uiLanguage`
   (the automation shows them as a notification). The other `/api/siri/*` replies, the `safe()` fallback and the `401`
@@ -798,8 +808,8 @@ export function cleanWalletText(input: unknown, max: number): string | null;
 
 ## Contract change log
 - v4.2 — `POST /api/siri/wallet` for the Shortcuts Apple Pay automation ("Transação" / "Carteira" on iOS 26): structured
-  body `{ amount, merchant?, card?, account? }`, BRL only (foreign currency not saved), `acc_card` by default, 180 s
-  dedupe, note `Apple Pay · <card>`, `calendar.wallet.*` replies in the UI language with this week's allowance;
+  body `{ amount, merchant?, card?, account? }`, BRL only (foreign currency not saved), `acc_card` by default, atomic
+  dedupe (`applepay:` linked_ref per 180 s slot + 180 s lookup, `calendar.wallet.duplicate` reply), note `Apple Pay · <card>`, `calendar.wallet.*` replies in the UI language with this week's allowance;
   `parseWalletAmount`, `walletAccount`, `cleanWalletText` in `shortcuts-parse.ts`. No migration, no `shared/types.ts`
   or `worker/index.ts` change.
 - v4.1 — Task 9 amendments above (`CategorySpend` rows with `category_id`, `budgets_over` objects, upkeep_done via
