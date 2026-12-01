@@ -20,6 +20,7 @@ runs free on Cloudflare.
 | Reminders | Your own reminders (one-off or repeating) + a 90-day agenda of everything |
 | Notifications | **Push notifications** on the iPhone (installed app) and computer for bills, renewals, deposits, expiries, birthdays and important nudges. Sent by an hourly job. |
 | Siri & Shortcuts | "Hey Siri, expense" → "45,90 mercado". Also: month summary, new reminder, gift idea, house fund status. Uses a revocable key. |
+| Apple Pay | Apple Pay → **automatic expense** via the Shortcuts 'Transação/Carteira' automation; setup steps in Siri & Shortcuts. |
 | Apple Calendar | Private subscription link: bills, deposit days, expiries, birthdays, "buy gift" dates, reminders |
 
 Looks like a native iPhone app; **Appearance** is System, Light or Dark per device. **English or Português** (Settings →

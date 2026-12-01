@@ -80,6 +80,8 @@ all linked to **Apple Calendar**.
   API error messages and Siri stay English.
 - v4 **Appearance**: System / Light / Dark per device (`localStorage['la:theme']`, `lib/theme.ts`), applied before
   first paint as `<html data-theme>`; dark CSS rules use both the guarded media query and `[data-theme="dark"]`.
+- v4.2 **Apple Pay** → Shortcuts 'Transação/Carteira' automation → `/api/siri/wallet` (structured; merchant verbatim;
+  one automation per card; dedupe 3 min; foreign currency skipped). No FinanceKit (native-only, not in Brazil).
 
 ## Code conventions
 - `shared/types.ts` = API types used by both Worker and app. Change it first when an API changes.
