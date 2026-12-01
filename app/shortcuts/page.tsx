@@ -139,6 +139,56 @@ export default function ShortcutsPage() {
         </div>
       ))}
       <div className="card">
+        <h2>{t('calendar.wp_title')}</h2>
+        <p className="small muted">{t('calendar.wp_intro')}</p>
+        <ol className="steps small">
+          <li><Rich text={t('calendar.wp_s1')} /></li>
+          <li><Rich text={t('calendar.wp_s2')} /></li>
+          <li><Rich text={t('calendar.wp_s3', { url: `${origin}/api/siri/wallet` })} /></li>
+          <li><Rich text={t('calendar.wp_s4')} /></li>
+          <li><Rich text={t('calendar.wp_s5', { key: keyText })} /></li>
+          <li><Rich text={t('calendar.wp_s6')} /></li>
+          <li><Rich text={t('calendar.wp_s7')} /></li>
+          <li><Rich text={t('calendar.wp_s8')} /></li>
+          <li><Rich text={t('calendar.wp_s9')} /></li>
+          <li><Rich text={t('calendar.wp_s10')} /></li>
+        </ol>
+        <ul className="small muted">
+          <li>{t('calendar.wp_note1')}</li>
+          <li>{t('calendar.wp_note2')}</li>
+          <li>{t('calendar.wp_note3')}</li>
+        </ul>
+        <div className="actions">
+          <button className="secondary" onClick={() => { void copy(`${origin}/api/siri/wallet`); }}>{t('calendar.wp_copy_url')}</button>
+          {lastKey && <button className="secondary" onClick={() => { void copy(`Bearer ${lastKey}`); }}>{t('calendar.copy_header')}</button>}
+        </div>
+      </div>
+      <div className="card">
+        <h2>{t('calendar.wp_title')}</h2>
+        <p className="small muted">{t('calendar.wp_intro')}</p>
+        <ol className="steps small">
+          <li><Rich text={t('calendar.wp_s1')} /></li>
+          <li><Rich text={t('calendar.wp_s2')} /></li>
+          <li><Rich text={t('calendar.wp_s3', { url: `${origin}/api/siri/wallet` })} /></li>
+          <li><Rich text={t('calendar.wp_s4')} /></li>
+          <li><Rich text={t('calendar.wp_s5', { key: keyText })} /></li>
+          <li><Rich text={t('calendar.wp_s6')} /></li>
+          <li><Rich text={t('calendar.wp_s7')} /></li>
+          <li><Rich text={t('calendar.wp_s8')} /></li>
+          <li><Rich text={t('calendar.wp_s9')} /></li>
+          <li><Rich text={t('calendar.wp_s10')} /></li>
+        </ol>
+        <ul className="small muted">
+          <li>{t('calendar.wp_note1')}</li>
+          <li>{t('calendar.wp_note2')}</li>
+          <li>{t('calendar.wp_note3')}</li>
+        </ul>
+        <div className="actions">
+          <button className="secondary" onClick={() => { void copy(`${origin}/api/siri/wallet`); }}>{t('calendar.wp_copy_url')}</button>
+          {lastKey && <button className="secondary" onClick={() => { void copy(`Bearer ${lastKey}`); }}>{t('calendar.copy_header')}</button>}
+        </div>
+      </div>
+      <div className="card">
         <p className="small muted">{t('calendar.tip')}</p>
       </div>
     </>
