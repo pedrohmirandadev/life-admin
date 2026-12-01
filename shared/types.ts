@@ -4,6 +4,9 @@ export type Minor = number;
 export type ISODate = string; // "YYYY-MM-DD"
 export type MonthKey = string; // "YYYY-MM"
 
+/** v4: language of the UI words (separate from `locale`, which formats numbers and money). */
+export type UiLanguage = 'en' | 'pt-BR';
+
 export interface Settings {
   currency: string;
   locale: string;
@@ -12,6 +15,14 @@ export interface Settings {
   monthlyIncomeMinor?: Minor | null;
   /** v3: the session locks after this many idle minutes (integer 1–60, default 5). */
   lockAfterMinutes: number;
+  /** v4: UI words, nudges, pushes and calendar titles ('en' default). Dates follow it too (en-GB / pt-BR). */
+  uiLanguage: UiLanguage;
+  /** v4: the review warns when the 30-day forecast's lowest balance drops below this (integer ≥ 0, default 0). */
+  allowanceCushionMinor: Minor;
+  /** v4: local hour (integer 0–23, default 18) from which the Sunday review nudge appears. */
+  reviewHour: number;
+  /** v4: show the weekly allowance card on Home (default true). */
+  showAllowanceOnHome: boolean;
 }
 
 export type ModuleName = 'finance' | 'vault' | 'reminders' | 'gifts' | 'upkeep';
@@ -224,6 +235,10 @@ export interface Person {
   name: string;
   relationship: string | null;
   notes: string | null;
+  /** v4: pets are people with kind 'pet' (migrations/0010_v4.sql, default 'person'). */
+  kind: 'person' | 'pet';
+  /** v4: pets only ('dog' | 'cat' | free text ≤ 30 chars); always null for people. */
+  species: string | null;
 }
 
 export interface PersonWithNext extends Person {
@@ -388,7 +403,8 @@ export type NudgeKind =
   | 'subscription_suggest' | 'price_increase' | 'renewal_soon'
   | 'budget_near' | 'budget_over' | 'low_balance' | 'stale_balance'
   | 'fgts_update' | 'goal_behind' | 'other'
-  | 'upkeep_km_due' | 'upkeep_odometer';
+  | 'upkeep_km_due' | 'upkeep_odometer'
+  | 'review_week' | 'review_month' | 'review_year';
 
 export interface Nudge {
   /** Deterministic, e.g. "finance:price_increase:<billId>:<newAmount>"; dismissing it sticks. */
@@ -584,6 +600,8 @@ export interface UpkeepTemplate {
   /** For `fixed` yearly templates (e.g. flu vaccine in April). */
   fixed_month: number | null;
   lead_days: number;
+  /** v4.1: who the template is for (pet templates only apply to pets, the rest only to me or a person). */
+  for: 'person' | 'pet';
 }
 
 export interface DueItem {
@@ -666,4 +684,103 @@ export interface PrfEntry {
   prf_salt: string;
   iv: string;
   wrapped: string;
+}
+
+// =====================================================================================
+// v4 — weekly review + allowance, month/year in review, pets, Português, light/dark
+// =====================================================================================
+
+// ---- review (worker/modules/review*.ts, migrations/0010_v4.sql `review_marks`)
+/** One "why this number?" line. `label_key` is an i18n key (lib/i18n/review.ts); bill/goal names go in label_vars. */
+export interface AllowanceLine { label_key: string; label_vars?: Record<string, string>; amount_minor: Minor }
+
+/** A week's spending allowance. Weeks run Monday–Sunday local and belong to the month of their Monday. */
+export interface Allowance {
+  week_start: ISODate;
+  week_end: ISODate;
+  /** Month of week_start (carry resets each month). */
+  month: MonthKey;
+  /** null = no income bills and no settings.monthlyIncomeMinor (status 'no_income'). */
+  income_minor: Minor | null;
+  committed: AllowanceLine[];
+  /** income − committed for the month (can be negative); null without income. */
+  free_month_minor: Minor | null;
+  /** Σ per month floor(free × days of the week in that month / days in month); 0 when over-committed; null without income. */
+  base_minor: Minor | null;
+  /** Σ (base − spent) of the earlier weeks of the same month. */
+  carry_minor: Minor;
+  /** base + carry; null without income. */
+  available_minor: Minor | null;
+  /** Positive = money spent (refunds reduce it); bill payments matched by matchBillPayments are excluded. */
+  spent_minor: Minor;
+  /** available − spent (can be negative); null without income. */
+  left_minor: Minor | null;
+  status: 'ok' | 'no_income' | 'over_committed';
+  /** −free when over-committed, else 0. */
+  gap_minor: Minor;
+}
+
+/** v4.1: a category total. `category_id` lets the app translate built-in names (catLabel); `category` is the stored name. */
+export interface CategorySpend { category_id: string; category: string; spent_minor: Minor }
+
+export interface ForecastWarning {
+  /** Lowest forecast day when its balance is below settings.allowanceCushionMinor, else null. */
+  tight_date: ISODate | null;
+  tight_balance_minor: Minor | null;
+  /** Days since the newest import batch (null = never imported). */
+  import_age_days: number | null;
+  stale_accounts: string[];
+}
+
+export interface WeekReview {
+  start: ISODate;
+  end: ISODate;
+  /** The reviewed week (final once it has ended). */
+  result: Allowance;
+  /** Preview of the following week (nothing spent yet; carry 0 when it starts a new month). */
+  next: Allowance;
+  by_category: CategorySpend[];
+  /** Only budgets that are `near` or `over`. */
+  budgets: BudgetStatus[];
+  warning: ForecastWarning;
+  goals: { id: string; name: string; progress: number; status: GoalPlan['status']; deposit_this_month_minor: Minor }[];
+  next7: (AgendaItem & { no_gift_idea?: boolean })[];
+  tidy: { uncategorised: Transaction[]; uncategorised_count: number; unmatched_bills: { id: string; payee: string; due: ISODate }[] };
+  watched: { id: string; title: string }[];
+  reviewed_at: string | null;
+}
+
+export interface MonthReview {
+  month: MonthKey;
+  spent_minor: Minor;
+  income_minor: Minor;
+  /** Net cat_savings transfers out (goal contributions are not added). */
+  saved_minor: Minor;
+  top_categories: CategorySpend[];
+  weeks_within: number;
+  weeks_total: number;
+  budgets_over: { category_id: string; category: string }[];
+  goals: { id: string; name: string; progress: number; status: GoalPlan['status'] }[];
+  /**
+   * v4.1: `title` = upkeep's `timedTitle(item, owner, settings)` (generic for private health/pet items, and it already
+   * names the owner when details are shown); `owner` = the person/pet name only for health items with details shown.
+   */
+  upkeep_done: { title: string; area: UpkeepArea; owner: string | null; done_on: ISODate }[];
+  watched: { id: string; title: string; rating: number | null }[];
+  birthdays: { person: string; date: ISODate; gift_given: boolean }[];
+  reviewed_at: string | null;
+}
+
+export interface YearReview {
+  year: string;
+  spent_minor: Minor;
+  income_minor: Minor;
+  saved_minor: Minor;
+  months: { month: MonthKey; spent_minor: Minor; saved_minor: Minor }[];
+  best_month: MonthKey | null;
+  house_fund: GoalPlanRow[] | null;
+  top_films: { id: string; title: string; rating: number }[];
+  upkeep_by_area: Record<UpkeepArea, number>;
+  top_categories: CategorySpend[];
+  reviewed_at: string | null;
 }

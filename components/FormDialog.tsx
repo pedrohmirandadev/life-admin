@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, type FormEvent, type ReactNode } from 'react';
+import { useT } from './app-context';
 
 export type FieldType = 'text' | 'number' | 'date' | 'month' | 'time' | 'password' | 'select' | 'textarea' | 'checkbox' | 'file';
 
@@ -39,6 +40,7 @@ export function FormDialog({ spec, onClose }: { spec: FormSpec; onClose: () => v
   const [values, setValues] = useState<FormValues>(() => initial(spec.fields));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const t = useT();
   const set = (name: string, v: string | boolean | File | null): void => setValues((old) => ({ ...old, [name]: v }));
 
   async function submit(e: FormEvent<HTMLFormElement>): Promise<void> {
@@ -50,7 +52,7 @@ export function FormDialog({ spec, onClose }: { spec: FormSpec; onClose: () => v
       await spec.onSubmit(trimmed);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Something went wrong');
+      setError(err instanceof Error ? err.message : t('common.error'));
     } finally {
       setBusy(false);
     }
@@ -95,8 +97,8 @@ export function FormDialog({ spec, onClose }: { spec: FormSpec; onClose: () => v
       {spec.extra}
       {error && <p className="error">{error}</p>}
       <div className="actions">
-        <button type="submit" disabled={busy}>{busy ? 'Saving…' : spec.submitLabel ?? 'Save'}</button>
-        <button type="button" className="secondary" onClick={onClose}>Cancel</button>
+        <button type="submit" disabled={busy}>{busy ? t('common.saving') : spec.submitLabel ?? t('common.save')}</button>
+        <button type="button" className="secondary" onClick={onClose}>{t('common.cancel')}</button>
       </div>
     </form>
   );

@@ -3,7 +3,7 @@ import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { Router } from '../worker/core/router.ts';
 import { HttpError, json } from '../worker/core/http.ts';
-import { getSettings } from '../worker/core/db.ts';
+import { getSettings, setSetting } from '../worker/core/db.ts';
 import { addDays, todayIn } from '../worker/core/dates.ts';
 import { collectItems } from '../worker/core/timed-items.ts';
 import { createD1, applyMigrations, createR2 } from '../scripts/shims.ts';
@@ -390,7 +390,7 @@ test('template checklist defaults apply cleanly in every area', async () => {
   const home = (await call('POST', '/api/upkeep/assets', { kind: 'home', name: 'Flat' })).data.asset;
   const ana = await person();
   for (const [area, link] of [['home', { asset_id: home.id }], ['car', { asset_id: car.id }], ['health', { person_id: ana.id }]] as const) {
-    const list = TEMPLATES.filter((t) => t.area === area);
+    const list = TEMPLATES.filter((t) => t.area === area && t.for === 'person');
     const checked = Object.fromEntries(list.map((t) => [t.key, templateDefaultChecked(t)]));
     const items = templateApplyItems(list, checked, {});
     assert.ok(items.length > 0);
@@ -487,4 +487,73 @@ test('km nudge ids are stable', async () => {
   await call('POST', `/api/upkeep/items/${item.id}/done`, { done_on: today, odometer_km: 50100 });
   const e = await upkeep.nudgeProvider.listNudges(env, settings);
   assert.ok(!e.some((n) => n.kind === 'upkeep_km_due'));
+});
+
+async function pet(name = 'Thor', species = 'dog'): Promise<Json> {
+  const id = crypto.randomUUID();
+  await env.DB.prepare("INSERT INTO people (id, name, kind, species, created_at, updated_at) VALUES (?, ?, 'pet', ?, ?, ?)").bind(id, name, species, new Date().toISOString(), new Date().toISOString()).run();
+  return { id, name };
+}
+
+test('pet item shows details by default', async () => {
+  const thor = await pet();
+  const r = await call('POST', '/api/upkeep/items', { area: 'health', person_id: thor.id, title: 'Rabies vaccine', schedule: 'once', next_due_date: addDays(today, 5), health_kind: 'vaccine' });
+  assert.equal(r.status, 201, JSON.stringify(r.data));
+  assert.equal(r.data.item.show_details, 1);
+  const off = await call('POST', '/api/upkeep/items', { area: 'health', person_id: thor.id, title: 'Secret', schedule: 'once', next_due_date: addDays(today, 5), show_details: 0 });
+  assert.equal(off.data.item.show_details, 0);
+  const items = await upkeep.provider.listTimedItems(env, await getSettings(env));
+  assert.ok(items.some((i) => i.title === 'Thor: Rabies vaccine'));
+  assert.equal((await getSettings(env)).uiLanguage, 'en');
+  assert.ok(items.some((i) => i.title === 'Pet care'));
+  const ana = await person();
+  const h = await call('POST', '/api/upkeep/items', { area: 'health', person_id: ana.id, title: 'Dentist', schedule: 'once', next_due_date: addDays(today, 5) });
+  assert.equal(h.data.item.show_details, 0);
+});
+
+test('pet templates are for pets only (400 on mismatch) and filtered by species', async () => {
+  const thor = await pet();
+  const ana = await person();
+  const forDog = (await call('GET', `/api/upkeep/templates?person_id=${thor.id}`)).data.templates;
+  assert.ok(forDog.length && forDog.every((t: Json) => t.key.startsWith('pet.dog.') && t.for === 'pet'));
+  const forMe = (await call('GET', '/api/upkeep/templates?person_id=')).data.templates;
+  assert.ok(forMe.every((t: Json) => t.for === 'person'));
+  assert.equal((await call('POST', '/api/upkeep/templates/apply', { person_id: ana.id, items: [{ key: 'pet.dog.v10' }] })).status, 400);
+  assert.equal((await call('POST', '/api/upkeep/templates/apply', { items: [{ key: 'pet.dog.v10' }] })).status, 400);
+  assert.equal((await call('POST', '/api/upkeep/templates/apply', { person_id: thor.id, items: [{ key: 'health.dentist' }] })).status, 400);
+  assert.equal((await call('POST', '/api/upkeep/templates/apply', { person_id: thor.id, items: [{ key: 'pet.cat.v4' }] })).status, 400);
+  const ok = await call('POST', '/api/upkeep/templates/apply', { person_id: thor.id, items: [{ key: 'pet.dog.flea' }, { key: 'pet.dog.v10' }] });
+  assert.deepEqual(ok.data, { created: 2, skipped: 0 });
+  const items = (await call('GET', '/api/upkeep/items?area=health')).data.items;
+  assert.ok(items.every((i: Json) => i.show_details === 1 && i.person_id === thor.id));
+  assert.equal(items.find((i: Json) => i.template_key === 'pet.dog.flea').health_kind, 'other');
+  assert.equal(items.find((i: Json) => i.template_key === 'pet.dog.flea').title, 'Flea and tick treatment');
+  assert.deepEqual((await call('POST', '/api/upkeep/templates/apply', { person_id: thor.id, items: [{ key: 'pet.dog.flea' }] })).data, { created: 0, skipped: 1 });
+});
+
+test('deleting a pet cascades its items', async () => {
+  const thor = await pet();
+  await call('POST', '/api/upkeep/templates/apply', { person_id: thor.id, items: [{ key: 'pet.dog.deworm' }] });
+  assert.equal((await call('GET', '/api/upkeep/items?area=health')).data.items.length, 1);
+  await env.DB.prepare('DELETE FROM people WHERE id = ?').bind(thor.id).run();
+  assert.equal((await call('GET', '/api/upkeep/items?area=health')).data.items.length, 0);
+});
+
+test('upkeep texts follow uiLanguage (provider, templates, nudges)', async () => {
+  const pt = { ...(await getSettings(env)), uiLanguage: 'pt-BR' as const };
+  const ana = await person();
+  await call('POST', '/api/upkeep/items', { area: 'health', person_id: ana.id, title: 'Psychiatrist Dr X', schedule: 'once', next_due_date: addDays(today, 5), health_kind: 'vaccine' });
+  const thor = await pet();
+  await call('POST', '/api/upkeep/items', { area: 'health', person_id: thor.id, title: 'Secret', schedule: 'once', next_due_date: addDays(today, 5), show_details: 0 });
+  const titles = (await upkeep.provider.listTimedItems(env, pt)).map((i) => i.title).sort();
+  assert.deepEqual(titles, ['Cuidados do pet', 'Vacina pendente']);
+  // templates are stored in the user's language
+  const car = await vehicle(49700);
+  await setSetting(env, 'uiLanguage', 'pt-BR');
+  await call('POST', '/api/upkeep/templates/apply', { asset_id: car.id, items: [{ key: 'car.brake_fluid' }] });
+  assert.equal((await call('GET', '/api/upkeep/items?area=car')).data.items[0].title, 'Troca do fluido de freio');
+  await call('POST', '/api/upkeep/items', { area: 'car', asset_id: car.id, title: 'Oil', schedule: 'after_done', interval_km: 10000, next_due_km: 50000 });
+  const km = (await upkeep.nudgeProvider.listNudges(env, pt)).find((n) => n.kind === 'upkeep_km_due')!;
+  assert.equal(km.title, 'Em breve: Oil');
+  assert.match(km.body ?? "", /vence aos 50\.000 km/);
 });

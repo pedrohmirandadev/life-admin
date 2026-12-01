@@ -7,6 +7,7 @@ import { daysInMonth, todayIn, addDays, diffDays, parseDate, fmt } from '../core
 import { expand, yearlyOn } from '../core/recurrence.ts';
 import { makeItem, nineAm, type TimedItemProvider } from '../core/timed-items.ts';
 import { recordExpense } from './finance.ts';
+import { tr } from '../core/i18n.ts';
 import type { Router } from '../core/router.ts';
 import type { Env } from '../env.ts';
 import type { GiftIdea, Occasion, OccasionType, Person, PersonWithNext, Settings, TimedItem } from '../../shared/types.ts';
@@ -21,10 +22,19 @@ function occasionStart(o: OccasionDate): string {
   return fmt(y, o.month, Math.min(o.day, daysInMonth(y, o.month)));
 }
 
-function occasionTitle(o: Pick<Occasion, 'type' | 'label'>, personName: string): string {
-  if (o.type === 'birthday') return `${personName}'s birthday`;
-  if (o.type === 'anniversary') return o.label ? `${o.label} (${personName})` : `Anniversary: ${personName}`;
-  return `${o.label || 'Occasion'} (${personName})`;
+function occasionTitle(o: Pick<Occasion, 'type' | 'label'>, personName: string, settings: Settings): string {
+  if (o.type === 'birthday') return tr(settings, 'gifts.birthday_of', { name: personName });
+  if (o.type === 'anniversary') return o.label ? `${o.label} (${personName})` : tr(settings, 'gifts.anniversary_of', { name: personName });
+  return `${o.label || tr(settings, 'gifts.occasion')} (${personName})`;
+}
+
+const SPECIES_MAX = 30;
+/** kind defaults to 'person'; species only survives for pets. */
+function parseKind(b: Body, current?: Person): { kind: 'person' | 'pet'; species: string | null } {
+  const kind = 'kind' in b && b.kind != null ? oneOf(b, 'kind', ['person', 'pet'] as const) : current?.kind ?? 'person';
+  if (kind !== 'pet') return { kind, species: null };
+  const species = 'species' in b ? str(b, 'species', { required: false, max: SPECIES_MAX }) : current?.species ?? null;
+  return { kind, species };
 }
 
 export function nextOccurrence(o: OccasionDate, today: string): string | null {
@@ -82,19 +92,21 @@ export function register(router: Router): void {
   router.post('/api/people', async ({ request, env }) => {
     const b = await readJson(request);
     const id = newId(), now = nowIso();
-    await run(env, 'INSERT INTO people (id, name, relationship, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
-      id, str(b, 'name', { max: 80 }), str(b, 'relationship', { required: false, max: 60 }), str(b, 'notes', { required: false, max: 1000 }), now, now);
+    const { kind, species } = parseKind(b);
+    await run(env, 'INSERT INTO people (id, name, relationship, notes, kind, species, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      id, str(b, 'name', { max: 80 }), str(b, 'relationship', { required: false, max: 60 }), str(b, 'notes', { required: false, max: 1000 }), kind, species, now, now);
     return json({ person: await getPerson(env, id) }, 201);
   });
 
   router.put('/api/people/:id', async ({ request, env, params }) => {
     const p = await getPerson(env, params.id!);
     const b = await readJson(request);
-    await run(env, 'UPDATE people SET name = ?, relationship = ?, notes = ?, updated_at = ? WHERE id = ?',
+    const { kind, species } = parseKind(b, p);
+    await run(env, 'UPDATE people SET name = ?, relationship = ?, notes = ?, kind = ?, species = ?, updated_at = ? WHERE id = ?',
       'name' in b ? str(b, 'name', { max: 80 }) : p.name,
       'relationship' in b ? str(b, 'relationship', { required: false, max: 60 }) : p.relationship,
       'notes' in b ? str(b, 'notes', { required: false, max: 1000 }) : p.notes,
-      nowIso(), p.id);
+      kind, species, nowIso(), p.id);
     return json({ person: await getPerson(env, p.id) });
   });
 
@@ -135,7 +147,7 @@ export function register(router: Router): void {
   });
 
   /** Quick capture: { text: "Ana: blue scarf" } or { person_id, text }. */
-  router.post('/api/gifts/ideas', async ({ request, env }) => {
+  router.post('/api/gifts/ideas', async ({ request, env, settings }) => {
     const b = await readJson(request);
     let personId = str(b, 'person_id', { required: false, max: 64 });
     let text = str(b, 'text', { max: 300 });
@@ -168,7 +180,7 @@ export function register(router: Router): void {
       str(b, 'link', { required: false, max: 500 }), int(b, 'est_minor', { required: false, min: 0 }), now, now);
     return json({
       idea: await first<GiftIdea>(env, 'SELECT * FROM gift_ideas WHERE id = ?', id),
-      warning: dup ? `You already gave something similar: "${dup.text}"` : null,
+      warning: dup ? tr(settings, 'gifts.already_given', { text: dup.text }) : null,
     }, 201);
   });
 
@@ -216,7 +228,7 @@ export const provider: TimedItemProvider = {
     for (const o of rows) {
       const start = occasionStart(o);
       items.push(makeItem({
-        module: 'gifts', entityId: o.id, kind: 'occasion', title: occasionTitle(o, o.person_name),
+        module: 'gifts', entityId: o.id, kind: 'occasion', title: occasionTitle(o, o.person_name, settings),
         date: start, tz: settings.timezone, recurrence: yearlyOn(o.month, o.day),
         alertsMinutesBefore: [nineAm(1)], updatedAt: o.updated_at,
       }));
@@ -224,7 +236,7 @@ export const provider: TimedItemProvider = {
         const shifted = parseDate(addDays(start, -o.lead_days));
         items.push(makeItem({
           module: 'gifts', entityId: o.id, kind: 'buy_gift_by',
-          title: `Buy gift for ${o.person_name.split(/\s+/)[0]}`,
+          title: tr(settings, 'gifts.buy_gift_for', { name: o.person_name.split(/\s+/)[0]! }),
           date: fmt(shifted.y, shifted.m, shifted.d), tz: settings.timezone, recurrence: yearlyOn(shifted.m, shifted.d),
           alertsMinutesBefore: [nineAm(0)], updatedAt: o.updated_at,
         }));

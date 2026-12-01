@@ -3,7 +3,7 @@
 import { get } from '../../lib/api';
 import { fmtDate } from '../../lib/format';
 import type { RenewalRow } from '../../shared/types';
-import { useApp } from '../../components/app-context';
+import { useApp, useT } from '../../components/app-context';
 import { Chip, Empty, ErrorCard, Group, Loading, MODULE_ICON, PageHeader, Row, useLoad } from '../../components/ui';
 import { dueText } from '../upkeep/shared';
 
@@ -16,10 +16,11 @@ function renewalHref(r: RenewalRow): string | undefined {
 }
 
 export default function RenewalsPage() {
-  const { today } = useApp();
+  const { today, settings } = useApp();
+  const t = useT();
   const { data, error, reload } = useLoad(() => get<{ renewals: RenewalRow[] }>('/api/upkeep/renewals'));
 
-  const header = <PageHeader title="Renewals" subtitle="Documents, insurance, taxes and plans" />;
+  const header = <PageHeader title={t('upkeep.renewals.title')} subtitle={t('upkeep.renewals.subtitle')} />;
   if (error) return <>{header}<ErrorCard error={error} retry={reload} /></>;
   if (!data) return <>{header}<Loading /></>;
 
@@ -35,14 +36,14 @@ export default function RenewalsPage() {
             return (
               <Row key={`${r.sourceRef.module}:${r.sourceRef.entityId}:${r.kind}:${r.date}`} icon={mi.icon} color={mi.color}
                 title={r.title}
-                sub={`${fmtDate(r.date, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })} · ${dueText({ next_due_date: r.date, next_due_km: null, archived_at: null }, today)}`}
-                value={r.overdue ? <Chip tone="bad">Overdue</Chip> : undefined}
+                sub={`${fmtDate(r.date, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })} · ${dueText({ next_due_date: r.date, next_due_km: null, archived_at: null }, today, settings.locale, t)}`}
+                value={r.overdue ? <Chip tone="bad">{t('upkeep.status.overdue')}</Chip> : undefined}
                 valueClass={r.overdue ? 'bad' : ''}
                 href={renewalHref(r)} />
             );
           })}
         </Group>
-      ) : <Group><Empty>Nothing to renew in the next year.</Empty></Group>}
+      ) : <Group><Empty>{t('upkeep.renewals.empty')}</Empty></Group>}
     </>
   );
 }

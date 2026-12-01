@@ -2,6 +2,7 @@
 // public keys; the vault can never be opened with them (that happens in the browser via PRF).
 // Nothing here logs credential material.
 
+import { tr } from '../core/i18n.ts';
 import { json, readJson, str, bool, badRequest, notFound, HttpError, type Body } from '../core/http.ts';
 import { all, first, run, changes, newId, nowIso } from '../core/db.ts';
 import { assertConfigured, createSessionCookie, sessionState } from '../core/auth.ts';
@@ -130,13 +131,13 @@ export function register(router: Router): void {
     });
   }));
 
-  router.post('/api/passkeys/register/verify', withSession(async ({ request, env, url }) => {
+  router.post('/api/passkeys/register/verify', withSession(async ({ request, env, url, settings }) => {
     const b = await readJson(request, 50_000);
     const label = str(b, 'label', { required: false, max: 60 }) || 'Face ID passkey';
     const prf = bool(b, 'prf_enabled');
     const { id: credId, response } = credentialResponse(b);
     const challenge = await consumeChallenge(env, b.challenge_id, 'register');
-    if (!challenge) throw badRequest('This Face ID setup expired — try again');
+    if (!challenge) throw badRequest(tr(settings, 'vault.pk.expired'));
     let v;
     try {
       v = await verifyRegistration({
@@ -144,10 +145,10 @@ export function register(router: Router): void {
         expectedChallenge: challenge, expectedOrigins: origins(env, url), rpId: url.hostname,
       });
     } catch (e) {
-      throw badRequest(`Face ID setup failed: ${e instanceof Error ? e.message : 'invalid response'}`);
+      throw badRequest(tr(settings, 'vault.pk.failed', { detail: e instanceof Error ? e.message : 'invalid response' }));
     }
-    if (v.credentialId !== credId) throw badRequest('Face ID setup failed: credential mismatch');
-    if (await first(env, 'SELECT id FROM passkeys WHERE credential_id = ?', v.credentialId)) throw new HttpError(409, 'This passkey is already added');
+    if (v.credentialId !== credId) throw badRequest(tr(settings, 'vault.pk.failed', { detail: 'credential mismatch' }));
+    if (await first(env, 'SELECT id FROM passkeys WHERE credential_id = ?', v.credentialId)) throw new HttpError(409, tr(settings, 'vault.pk.duplicate'));
     const row: PasskeyRow = {
       id: newId(), credential_id: v.credentialId, public_key_jwk: JSON.stringify(v.jwk), alg: v.alg, sign_count: v.signCount,
       label, prf_enabled: prf ? 1 : 0, created_at: nowIso(), last_used_at: null,

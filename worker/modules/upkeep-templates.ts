@@ -13,6 +13,7 @@ interface T {
   renewal?: boolean;
   fixedMonth?: number;
   lead?: number;
+  pet?: boolean;
 }
 
 const t = (x: T): UpkeepTemplate => ({
@@ -26,6 +27,7 @@ const t = (x: T): UpkeepTemplate => ({
   interval_km: x.km ?? null,
   fixed_month: x.fixedMonth ?? null,
   lead_days: x.lead ?? 14,
+  for: x.pet ? 'pet' : 'person',
 });
 
 export const TEMPLATES: UpkeepTemplate[] = [
@@ -55,4 +57,29 @@ export const TEMPLATES: UpkeepTemplate[] = [
   t({ key: 'health.tetanus', area: 'health', title: 'Tetanus booster', months: 120, health: 'vaccine', lead: 30 }),
   t({ key: 'health.plan_renewal', area: 'health', title: 'Health plan renewal', months: 12, health: 'other', renewal: true, lead: 30 }),
   t({ key: 'health.prescription', area: 'health', title: 'Prescription runs out', schedule: 'once', health: 'prescription', renewal: true, lead: 7 }),
+  // Pets (health hub; treatments use health_kind 'other', vaccines 'vaccine', vet visits 'checkup')
+  t({ key: 'pet.dog.v10', area: 'health', title: 'V10 vaccine', months: 12, health: 'vaccine', lead: 14, pet: true }),
+  t({ key: 'pet.dog.rabies', area: 'health', title: 'Rabies vaccine', months: 12, health: 'vaccine', lead: 14, pet: true }),
+  t({ key: 'pet.dog.flea', area: 'health', title: 'Flea and tick treatment', months: 1, health: 'other', lead: 5, pet: true }),
+  t({ key: 'pet.dog.deworm', area: 'health', title: 'Deworming', months: 3, health: 'other', lead: 7, pet: true }),
+  t({ key: 'pet.dog.checkup', area: 'health', title: 'Vet check-up', months: 12, health: 'checkup', lead: 14, pet: true }),
+  t({ key: 'pet.cat.v4', area: 'health', title: 'V4 vaccine', months: 12, health: 'vaccine', lead: 14, pet: true }),
+  t({ key: 'pet.cat.rabies', area: 'health', title: 'Rabies vaccine', months: 12, health: 'vaccine', lead: 14, pet: true }),
+  t({ key: 'pet.cat.deworm', area: 'health', title: 'Deworming', months: 3, health: 'other', lead: 7, pet: true }),
+  t({ key: 'pet.cat.checkup', area: 'health', title: 'Vet check-up', months: 12, health: 'checkup', lead: 14, pet: true }),
+  t({ key: 'pet.other.checkup', area: 'health', title: 'Vet check-up', months: 12, health: 'checkup', lead: 14, pet: true }),
 ];
+
+/** 'dog' | 'cat' | 'other' from the free-text species of a pet. */
+export function speciesGroup(species: string | null | undefined): 'dog' | 'cat' | 'other' {
+  const s = (species ?? '').trim().toLowerCase();
+  if (s === 'dog' || s === 'cat') return s;
+  return 'other';
+}
+
+/** The templates that make sense for this owner: none = me, person, or a pet of the given species. */
+export function templatesFor(owner: { kind: 'person' | 'pet'; species: string | null } | null): UpkeepTemplate[] {
+  if (!owner || owner.kind === 'person') return TEMPLATES.filter((x) => x.for === 'person');
+  const g = speciesGroup(owner.species);
+  return TEMPLATES.filter((x) => x.for === 'pet' && x.key.startsWith(`pet.${g}.`));
+}

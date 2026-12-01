@@ -6,6 +6,8 @@ import { createD1, applyMigrations, createR2 } from '../scripts/shims.ts';
 import { buildIcs, foldLine, escapeText } from '../worker/integrations/calendar.ts';
 import { createSessionCookie } from '../worker/core/auth.ts';
 import { itemUrl, nudgeUrl } from '../worker/integrations/push.ts';
+import { nudgeProviders } from '../worker/index.ts';
+import { todayIn } from '../worker/core/dates.ts';
 import type { Env } from '../worker/env.ts';
 import type { AgendaItem, Nudge } from '../shared/types.ts';
 
@@ -120,6 +122,55 @@ test('settings: lockAfterMinutes 0 and 61 rejected, 10 accepted', async () => {
   assert.equal(ok.data.settings.lockAfterMinutes, 10);
   assert.equal((await call('GET', '/api/settings')).data.settings.lockAfterMinutes, 10);
   assert.equal((await call('PUT', '/api/settings', { lockAfterMinutes: 5 })).status, 200);
+});
+
+test('settings v4 validation', async () => {
+  const s0 = (await call('GET', '/api/settings')).data.settings;
+  assert.equal(s0.uiLanguage, 'en');
+  assert.equal(s0.allowanceCushionMinor, 0);
+  assert.equal(s0.reviewHour, 18);
+  assert.equal(s0.showAllowanceOnHome, true);
+  const bad: object[] = [
+    { uiLanguage: 'fr' }, { uiLanguage: 'pt' }, { uiLanguage: null },
+    { reviewHour: 24 }, { reviewHour: -1 }, { reviewHour: 1.5 }, { reviewHour: '18' },
+    { allowanceCushionMinor: -1 }, { allowanceCushionMinor: 10.5 }, { allowanceCushionMinor: '100' },
+    { showAllowanceOnHome: 'yes' }, { showAllowanceOnHome: 1 },
+    // One bad field rejects the whole request: nothing is saved.
+    { uiLanguage: 'pt-BR', reviewHour: 24 },
+  ];
+  for (const b of bad) assert.equal((await call('PUT', '/api/settings', b)).status, 400, `${JSON.stringify(b)} must be rejected`);
+  assert.equal((await call('GET', '/api/settings')).data.settings.uiLanguage, 'en', 'a rejected request saves nothing');
+
+  const ok = await call('PUT', '/api/settings', { uiLanguage: 'pt-BR', reviewHour: 0, allowanceCushionMinor: 50000, showAllowanceOnHome: false });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.data.settings.uiLanguage, 'pt-BR');
+  assert.equal(ok.data.settings.reviewHour, 0);
+  assert.equal(ok.data.settings.allowanceCushionMinor, 50000);
+  assert.equal(ok.data.settings.showAllowanceOnHome, false);
+  assert.equal((await call('PUT', '/api/settings', { reviewHour: 23 })).data.settings.reviewHour, 23);
+  const back = await call('PUT', '/api/settings', { uiLanguage: 'en', reviewHour: 18, allowanceCushionMinor: 0, showAllowanceOnHome: true });
+  assert.equal(back.status, 200);
+  assert.equal(back.data.settings.uiLanguage, 'en');
+});
+
+test('people kind and species round-trip after migration', async () => {
+  const now = new Date().toISOString();
+  await env.DB.prepare('INSERT INTO people (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)').bind('mig-person', 'Ana', now, now).run();
+  await env.DB.prepare('INSERT INTO people (id, name, kind, species, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .bind('mig-pet', 'Thor', 'pet', 'dog', now, now).run();
+  const rows = (await env.DB.prepare("SELECT id, kind, species FROM people WHERE id IN ('mig-person', 'mig-pet') ORDER BY id").all()).results ?? [];
+  assert.deepEqual(rows.map((r) => ({ ...r })), [
+    { id: 'mig-person', kind: 'person', species: null },
+    { id: 'mig-pet', kind: 'pet', species: 'dog' },
+  ]);
+  await assert.rejects(env.DB.prepare('INSERT INTO people (id, name, kind, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+    .bind('mig-bad', 'X', 'cat', now, now).run(), /CHECK/i);
+  // review_marks: one mark per (period, key); period is checked.
+  await env.DB.prepare('INSERT INTO review_marks (period, key, reviewed_at) VALUES (?, ?, ?)').bind('week', '2026-11-23', now).run();
+  await assert.rejects(env.DB.prepare('INSERT INTO review_marks (period, key, reviewed_at) VALUES (?, ?, ?)').bind('week', '2026-11-23', now).run());
+  await assert.rejects(env.DB.prepare('INSERT INTO review_marks (period, key, reviewed_at) VALUES (?, ?, ?)').bind('day', 'x', now).run(), /CHECK/i);
+  await env.DB.prepare("DELETE FROM review_marks").run();
+  await env.DB.prepare("DELETE FROM people WHERE id IN ('mig-person', 'mig-pet')").run();
 });
 
 test('goals: house fund plan matches the spreadsheet and re-plans after deposits', async () => {
@@ -327,6 +378,74 @@ test('push deep links: upkeep items open the item, upkeep nudges open Car', () =
   const nudge = { id: 'upkeep:km:i1:50000', module: 'upkeep', kind: 'upkeep_km_due', severity: 'warn', title: 't', body: null, push: true, actions: [] } satisfies Nudge;
   assert.equal(nudgeUrl(nudge), '/upkeep?area=car');
   assert.equal(nudgeUrl({ ...nudge, module: 'finance', kind: 'price_increase' }), '/');
+});
+
+test('review push deep link', () => {
+  const n = { id: 'review:week:2026-11-23', module: 'review', kind: 'review_week', severity: 'info', title: 't', body: null, push: true, actions: [] } satisfies Nudge;
+  assert.equal(nudgeUrl(n), '/review?period=week&key=2026-11-23');
+  assert.equal(nudgeUrl({ ...n, id: 'review:month:2026-11', kind: 'review_month' }), '/review?period=month&key=2026-11');
+  assert.equal(nudgeUrl({ ...n, id: 'review:year:2026', kind: 'review_year' }), '/review?period=year&key=2026');
+  // Anything malformed lands on the review page itself, never on an odd URL.
+  assert.equal(nudgeUrl({ ...n, id: 'review:decade:x&y' }), '/review');
+  assert.equal(nudgeUrl({ ...n, id: 'review:week:2026-11-23&evil=1' }), '/review');
+  // The review nudges are wired into Home and the hourly push job.
+  assert.ok(nudgeProviders.some((p) => p.module === 'review'));
+});
+
+test('allowance endpoint behind the lock', async () => {
+  const saved = cookie;
+  const url = new URL(ORIGIN);
+  const cfg = env as Env & { APP_PASSWORD: string; SESSION_SECRET: string };
+  const routes: [string, string][] = [
+    ['GET', '/api/review/allowance'], ['GET', '/api/review/week'], ['GET', '/api/review/month?month=2026-11'],
+    ['GET', '/api/review/year?year=2025'], ['POST', '/api/review/week/2026-11-23/done'], ['DELETE', '/api/review/week/2026-11-23/done'],
+  ];
+  try {
+    // Unlocked session: the Home card's data.
+    const ok = await call('GET', '/api/review/allowance');
+    assert.equal(ok.status, 200, JSON.stringify(ok.data));
+    assert.ok(['ok', 'no_income', 'over_committed'].includes(ok.data.allowance.status));
+    assert.match(ok.data.allowance.week_start, /^\d{4}-\d\d-\d\d$/);
+
+    cookie = '';
+    for (const [m, p] of routes) assert.equal((await call(m, p)).status, 401, `${m} ${p} without a session`);
+
+    cookie = (await createSessionCookie(cfg, url, Date.now() - 360_000)).split(';')[0]!; // idle 6 min > default 5
+    for (const [m, p] of routes) {
+      const r = await call(m, p);
+      assert.equal(r.status, 401, `${m} ${p} while locked`);
+      assert.equal(r.data.locked, true);
+    }
+
+    // A Siri key opens /api/siri/* only, never the review.
+    cookie = saved;
+    const key = (await call('POST', '/api/shortcuts/tokens', { name: 'review test' })).data.token as string;
+    cookie = '';
+    const bearer = await call('GET', '/api/review/allowance', undefined, { headers: { authorization: `Bearer ${key}` } });
+    assert.equal(bearer.status, 401);
+  } finally {
+    cookie = saved;
+  }
+});
+
+test('nudge titles follow uiLanguage', async () => {
+  const today = todayIn('America/Sao_Paulo');
+  assert.equal((await call('PUT', '/api/budgets/cat_travel', { limit_minor: 10_000 })).status, 200);
+  assert.equal((await call('POST', '/api/transactions', { date: today, amount_minor: -50_000, category_id: 'cat_travel', payee: 'Azul' })).status, 201);
+  try {
+    const en = (await call('GET', '/api/nudges')).data.nudges as Nudge[];
+    assert.ok(en.some((n) => n.title === 'Travel is over budget'), en.map((n) => n.title).join(' | '));
+
+    assert.equal((await call('PUT', '/api/settings', { uiLanguage: 'pt-BR' })).status, 200);
+    const pt = (await call('GET', '/api/nudges')).data.nudges as Nudge[];
+    assert.ok(pt.some((n) => n.title === 'Viagens estourou o orçamento'), pt.map((n) => n.title).join(' | '));
+    assert.ok(!pt.some((n) => /over budget/.test(n.title)));
+    // Same ids in both languages: switching language never re-sends a push or revives a dismissed nudge.
+    assert.deepEqual(pt.map((n) => n.id).sort(), en.map((n) => n.id).sort());
+  } finally {
+    assert.equal((await call('PUT', '/api/settings', { uiLanguage: 'en' })).status, 200);
+    await call('DELETE', '/api/budgets/cat_travel');
+  }
 });
 
 test('ics helpers: escaping, folding, all-day DTEND is the next day', () => {

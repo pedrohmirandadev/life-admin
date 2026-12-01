@@ -4,10 +4,14 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormE
 import Link from 'next/link';
 import { usePathname, useSearchParams } from 'next/navigation';
 import { ApiError, get, idleTooLong, lastApiActivity, post, setUnauthorizedHandler } from '../lib/api';
-import { todayIn } from '../lib/format';
+import { setDateLanguage, todayIn } from '../lib/format';
+import { syncThemeColor } from '../lib/theme';
 import { getFlag, isStale, loginWithPasskey, passkeysSupported, prepareLogin, setFlag, type Prepared } from '../lib/passkey-client';
-import type { PasskeyInfo, Settings } from '../shared/types';
-import { AppContext, type AppApi, type ConfirmOptions } from './app-context';
+import { translate } from '../lib/i18n';
+import { loadUiLanguage, saveUiLanguage } from '../lib/ui-language';
+import { NAV_EXTRA, NAV_MAIN, TABS, type NavItem } from '../lib/nav';
+import type { PasskeyInfo, Settings, UiLanguage } from '../shared/types';
+import { AppContext, type AppApi, type ConfirmOptions, type TFunction } from './app-context';
 import { FormDialog, type FormSpec } from './FormDialog';
 import { Icon, type IconName } from './ui';
 
@@ -18,43 +22,6 @@ export const LOCK_EVENT = 'life-admin:lock';
 const FLAG_HAS_PASSKEY = 'la:has-passkey';
 const PREPARE_EVERY_MS = 3 * 60_000; // login challenges live 5 minutes; keep a fresh one ready for the tap
 
-interface NavItem {
-  href: string; label: string; icon: IconName; color: string;
-  /** Custom "is this the current page" test, for links that carry a query string. */
-  match?: (path: string, query: URLSearchParams | null) => boolean;
-}
-const upkeepArea = (q: URLSearchParams | null): string => q?.get('area') || 'home';
-
-/** Everything reachable from the sidebar (wide screens) and from Home/More (phone). */
-export const NAV_MAIN: NavItem[] = [
-  { href: '/', label: 'Home', icon: 'home', color: 'var(--blue)' },
-  { href: '/money', label: 'Money', icon: 'money', color: 'var(--green)' },
-  { href: '/house', label: 'House', icon: 'house', color: 'var(--orange)' },
-  { href: '/vault', label: 'Vault', icon: 'vault', color: 'var(--indigo)' },
-  { href: '/gifts', label: 'Gifts', icon: 'gift', color: 'var(--pink)' },
-  { href: '/reminders', label: 'Reminders', icon: 'bell', color: 'var(--red)' },
-];
-export const NAV_EXTRA: NavItem[] = [
-  { href: '/upkeep?area=home', label: 'Home & Car', icon: 'wrench', color: 'var(--teal)', match: (p, q) => p === '/upkeep' && upkeepArea(q) !== 'health' },
-  { href: '/upkeep?area=health', label: 'Health', icon: 'heart', color: 'var(--red)', match: (p, q) => p === '/upkeep' && upkeepArea(q) === 'health' },
-  { href: '/renewals', label: 'Renewals', icon: 'repeat', color: 'var(--orange)' },
-  { href: '/watchlist', label: 'Watchlist', icon: 'film', color: 'var(--purple)' },
-  { href: '/calendar', label: 'Apple Calendar', icon: 'calendar', color: 'var(--gray)' },
-  { href: '/notifications', label: 'Notifications', icon: 'bell', color: 'var(--red)' },
-  { href: '/shortcuts', label: 'Siri & Shortcuts', icon: 'mic', color: 'var(--purple)' },
-  { href: '/security', label: 'Security', icon: 'shield', color: 'var(--blue)' },
-  { href: '/settings', label: 'Settings', icon: 'gear', color: 'var(--gray)' },
-];
-
-/** Phone tab bar. "More" covers every section without a tab of its own. */
-const TABS: { href: string; label: string; icon: IconName }[] = [
-  { href: '/', label: 'Home', icon: 'home' },
-  { href: '/money', label: 'Money', icon: 'money' },
-  { href: '/house', label: 'House', icon: 'house' },
-  { href: '/vault', label: 'Vault', icon: 'vault' },
-  { href: '/more', label: 'More', icon: 'more' },
-];
-
 const isActive = (href: string, path: string): boolean => (href === '/' ? path === '/' : path === href || path.startsWith(`${href}/`));
 const tabActive = (href: string, path: string): boolean => {
   if (href === '/more') return !TABS.some((t) => t.href !== '/more' && isActive(t.href, path));
@@ -63,7 +30,7 @@ const tabActive = (href: string, path: string): boolean => {
 
 const navActive = (n: NavItem, path: string, q: URLSearchParams | null): boolean => (n.match ? n.match(path, q) : isActive(n.href, path));
 
-function SideNav({ pathname, query }: { pathname: string; query: URLSearchParams | null }) {
+function SideNav({ pathname, query, t }: { pathname: string; query: URLSearchParams | null; t: TFunction }) {
   return (
     <>
       {[NAV_MAIN, NAV_EXTRA].map((items, i) => (
@@ -72,7 +39,7 @@ function SideNav({ pathname, query }: { pathname: string; query: URLSearchParams
             const on = navActive(n, pathname, query);
             return (
               <Link key={n.href} href={n.href} className={on ? 'active' : ''} aria-current={on ? 'page' : undefined}>
-                <span className="sq" style={{ background: n.color }}><Icon name={n.icon} /></span>{n.label}
+                <span className="sq" style={{ background: n.color }}><Icon name={n.icon} /></span>{t(n.labelKey)}
               </Link>
             );
           })}
@@ -82,8 +49,8 @@ function SideNav({ pathname, query }: { pathname: string; query: URLSearchParams
   );
 }
 /** useSearchParams must sit inside <Suspense> in a static export; the fallback just ignores the query. */
-function SideNavWithQuery({ pathname }: { pathname: string }) {
-  return <SideNav pathname={pathname} query={useSearchParams()} />;
+function SideNavWithQuery({ pathname, t }: { pathname: string; t: TFunction }) {
+  return <SideNav pathname={pathname} query={useSearchParams()} t={t} />;
 }
 
 type AuthState = 'loading' | 'out' | 'locked' | 'in' | 'error';
@@ -93,7 +60,7 @@ type AuthState = 'loading' | 'out' | 'locked' | 'in' | 'error';
  * The passkey options are fetched before the tap: Safari only shows Face ID when navigator.credentials.get runs
  * straight from the user's gesture, with no awaited fetch in between.
  */
-function Login({ mode, onDone, onSignOut }: { mode: 'out' | 'locked'; onDone: () => void; onSignOut: () => void }) {
+function Login({ mode, onDone, onSignOut, t }: { mode: 'out' | 'locked'; onDone: () => void; onSignOut: () => void; t: TFunction }) {
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -127,7 +94,8 @@ function Login({ mode, onDone, onSignOut }: { mode: 'out' | 'locked'; onDone: ()
       setPassword('');
       onDone();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not log in');
+      // API errors stay English; the one a person sees most often here is translated.
+      setError(err instanceof ApiError && err.status === 401 ? t('shell.login.wrong_password') : err instanceof Error ? err.message : t('shell.login.failed'));
     } finally { setBusy(false); }
   }
 
@@ -141,13 +109,13 @@ function Login({ mode, onDone, onSignOut }: { mode: 'out' | 'locked'; onDone: ()
       setFlag(FLAG_HAS_PASSKEY);
       onDone();
     }, (err: unknown) => {
-      setError(err instanceof Error ? err.message : 'Face ID sign-in failed');
+      setError(err instanceof Error ? err.message : t('shell.login.faceid_failed'));
       prepare();
     }).finally(() => setBusy(false));
   }
 
   const locked = mode === 'locked';
-  const faceLabel = locked ? 'Unlock with Face ID' : 'Sign in with Face ID';
+  const faceLabel = locked ? t('shell.login.faceid_unlock') : t('shell.login.faceid_sign_in');
   const faceFirst = supported && hasPasskey;
   const faceButton = supported && (
     <button type="button" className={faceFirst ? 'full' : 'secondary full'} disabled={busy} onClick={faceId}>{faceLabel}</button>
@@ -155,25 +123,25 @@ function Login({ mode, onDone, onSignOut }: { mode: 'out' | 'locked'; onDone: ()
   return (
     <div className="login">
       <img src="/icons/icon-192.png" alt="" />
-      <h2>{locked ? 'Locked' : 'Life Admin'}</h2>
+      <h2>{locked ? t('shell.login.locked_title') : 'Life Admin'}</h2>
       <p className="muted small">
-        {locked ? 'Life Admin locked itself after a while without use.' : 'Your money, house plan, documents, reminders and gifts, in one private place.'}
+        {locked ? t('shell.login.locked_text') : t('shell.login.tagline')}
       </p>
       <div className="card">
         {faceFirst && faceButton}
         <form onSubmit={(e) => void submit(e)}>
           <label className="field">
-            <span>Password</span>
+            <span>{t('shell.login.password')}</span>
             <input type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
           </label>
           <button type="submit" className={faceFirst ? 'secondary full' : 'full'} disabled={busy}>
-            {locked ? 'Unlock with password' : 'Log in'}
+            {locked ? t('shell.login.unlock_password') : t('shell.login.log_in')}
           </button>
         </form>
         {!faceFirst && faceButton}
         {error && <p className="error">{error}</p>}
       </div>
-      {locked && <button type="button" className="ghost" onClick={onSignOut}>Log out</button>}
+      {locked && <button type="button" className="ghost" onClick={onSignOut}>{t('shell.log_out')}</button>}
     </div>
   );
 }
@@ -190,6 +158,10 @@ export function AppShell({ children }: { children: ReactNode }) {
   const confirmResolver = useRef<((v: boolean) => void) | null>(null);
   const lockTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // v4.1: the login / lock screens show before settings load, so they start in the last language used on this device.
+  const [storedLang, setStoredLang] = useState<UiLanguage>('en');
+  const lang: UiLanguage = settings?.uiLanguage ?? storedLang;
+  const t = useCallback<TFunction>((key, vars) => translate(lang, key, vars), [lang]);
 
   const boot = useCallback(async (): Promise<void> => {
     try {
@@ -201,7 +173,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       get<{ passkeys: PasskeyInfo[] }>('/api/passkeys').then((r) => setFlag(FLAG_HAS_PASSKEY, r.passkeys.length > 0), () => {});
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) return; // the unauthorized handler already switched screens
-      setFatal(err instanceof Error ? err.message : 'Could not reach the server');
+      setFatal(err instanceof Error ? err.message : translate(loadUiLanguage(), 'shell.unreachable'));
       setAuth('error');
     }
   }, []);
@@ -254,9 +226,19 @@ export function AppShell({ children }: { children: ReactNode }) {
   }, [setVaultKey, closeDialog]);
 
   useEffect(() => {
+    // Read once after mount (the static HTML is English), before /api/session answers and the login screen shows.
+    const l = loadUiLanguage();
+    setStoredLang(l);
+    setDateLanguage(l); // passkey-client messages follow it too
     setUnauthorizedHandler((locked) => endSession(locked));
     void boot();
   }, [boot, endSession]);
+
+  // Remember the language for the next login screen; keep <html lang> in step (VoiceOver, hyphenation).
+  useEffect(() => {
+    document.documentElement.lang = lang;
+    if (settings) saveUiLanguage(settings.uiLanguage);
+  }, [lang, settings]);
 
   // Back in the foreground after more than lockAfterMinutes without API activity: lock straight away, so stale
   // screens never show (the server would refuse the next call anyway).
@@ -275,8 +257,13 @@ export function AppShell({ children }: { children: ReactNode }) {
     if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('/sw.js').catch(() => {});
   }, []);
 
+  // v4: the status-bar colour follows the device theme chosen in Settings → Appearance (lib/theme.ts).
+  useEffect(() => { syncThemeColor(); }, []);
+
   const api = useMemo<AppApi | null>(() => {
     if (!settings) return null;
+    // Date words follow the UI language; set before the pages render with the new settings.
+    setDateLanguage(settings.uiLanguage);
     return {
       settings,
       setSettings,
@@ -287,7 +274,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         toastTimer.current = setTimeout(() => setToastMsg(null), 2800);
       },
       openForm: (spec: FormSpec) => setDialog(<FormDialog key={Math.random()} spec={spec} onClose={() => setDialog(null)} />),
-      confirm: (message: string, { confirmLabel = 'Delete', danger = true }: ConfirmOptions = {}) => new Promise<boolean>((resolve) => {
+      confirm: (message: string, { confirmLabel = translate(settings.uiLanguage, 'common.delete'), danger = true }: ConfirmOptions = {}) => new Promise<boolean>((resolve) => {
         confirmResolver.current = resolve;
         const done = (v: boolean): void => { confirmResolver.current = null; setDialog(null); resolve(v); };
         setDialog(
@@ -295,7 +282,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             <p>{message}</p>
             <div className="actions">
               <button className={danger ? 'danger' : ''} onClick={() => done(true)}>{confirmLabel}</button>
-              <button className="secondary" onClick={() => done(false)}>Cancel</button>
+              <button className="secondary" onClick={() => done(false)}>{translate(settings.uiLanguage, 'common.cancel')}</button>
             </div>
           </div>,
         );
@@ -316,9 +303,9 @@ export function AppShell({ children }: { children: ReactNode }) {
   const reopen = (): void => { setAuth('loading'); void boot(); };
 
   let body: ReactNode;
-  if (auth === 'loading') body = <p className="muted center pad">Loading…</p>;
-  else if (auth === 'error') body = <div className="card"><p className="error">{fatal}</p><button onClick={() => void boot()}>Try again</button></div>;
-  else if (auth === 'out' || auth === 'locked') body = <Login key={auth} mode={auth} onDone={reopen} onSignOut={signOut} />;
+  if (auth === 'loading') body = <p className="muted center pad">{t('common.loading')}</p>;
+  else if (auth === 'error') body = <div className="card"><p className="error">{fatal}</p><button onClick={() => void boot()}>{t('common.try_again')}</button></div>;
+  else if (auth === 'out' || auth === 'locked') body = <Login key={auth} mode={auth} onDone={reopen} onSignOut={signOut} t={t} />;
   else body = api ? children : null;
 
   const tree = (
@@ -326,20 +313,20 @@ export function AppShell({ children }: { children: ReactNode }) {
       <main>{body}</main>
       {auth === 'in' && (
         <>
-          <aside className="sidebar" aria-label="Sections">
+          <aside className="sidebar" aria-label={t('shell.nav.sections')}>
             <div className="brand"><img src="/icons/icon-192.png" alt="" />Life Admin</div>
-            <Suspense fallback={<SideNav pathname={pathname} query={null} />}>
-              <SideNavWithQuery pathname={pathname} />
+            <Suspense fallback={<SideNav pathname={pathname} query={null} t={t} />}>
+              <SideNavWithQuery pathname={pathname} t={t} />
             </Suspense>
             <div className="sidebar-foot">
-              <span>{vaultKey ? 'Vault unlocked' : 'Vault locked'}</span>
-              <button className="ghost" onClick={() => void api?.logout()}>Log out</button>
+              <span>{vaultKey ? t('shell.vault_unlocked') : t('shell.vault_locked')}</span>
+              <button className="ghost" onClick={() => void api?.logout()}>{t('shell.log_out')}</button>
             </div>
           </aside>
-          <nav className="tabbar" aria-label="Tabs">
-            {TABS.map((t) => (
-              <Link key={t.href} href={t.href} className={tabActive(t.href, pathname) ? 'active' : ''} aria-current={tabActive(t.href, pathname) ? 'page' : undefined}>
-                <Icon name={t.icon} />{t.label}
+          <nav className="tabbar" aria-label={t('shell.nav.tabs')}>
+            {TABS.map((tab) => (
+              <Link key={tab.href} href={tab.href} className={tabActive(tab.href, pathname) ? 'active' : ''} aria-current={tabActive(tab.href, pathname) ? 'page' : undefined}>
+                <Icon name={tab.icon} />{t(tab.labelKey)}
               </Link>
             ))}
           </nav>
