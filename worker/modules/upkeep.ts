@@ -6,6 +6,7 @@ import { all, first, run, changes, newId, nowIso } from '../core/db.ts';
 import { isValidDate, todayIn, addDays, addMonthsClamp, diffDays, parseDate } from '../core/dates.ts';
 import { expand, yearlyOn } from '../core/recurrence.ts';
 import { makeItem, collectItems, nineAm, type TimedItemProvider } from '../core/timed-items.ts';
+import { tr } from '../core/i18n.ts';
 import type { NudgeProvider } from '../core/nudges.ts';
 import type { Router } from '../core/router.ts';
 import type { Env } from '../env.ts';
@@ -14,7 +15,7 @@ import type {
   UpkeepItemView, UpkeepLogEntry, UpkeepSchedule,
 } from '../../shared/types.ts';
 import { advanceAfterDone, advanceFixed, dueStatus, timedTitle, validateItem, KM_SOON } from './upkeep-schedule.ts';
-import { TEMPLATES } from './upkeep-templates.ts';
+import { TEMPLATES, templatesFor, speciesGroup } from './upkeep-templates.ts';
 
 const AREAS = ['home', 'car', 'health', 'other'] as const satisfies readonly UpkeepArea[];
 const SCHEDULES = ['after_done', 'fixed', 'once'] as const satisfies readonly UpkeepSchedule[];
@@ -23,10 +24,10 @@ const RENEWAL_KINDS: TimedKind[] = ['renewal_due', 'doc_expiry', 'doc_renewal_st
 const RENEWAL_WINDOW_DAYS = 400;
 
 // ---- loading -------------------------------------------------------------------
-type ItemRow = UpkeepItem & { asset_name: string | null; asset_odometer: number | null; asset_kind: 'home' | 'vehicle' | null; person_name: string | null; last_done_on: string | null };
+type ItemRow = UpkeepItem & { asset_name: string | null; asset_odometer: number | null; asset_kind: 'home' | 'vehicle' | null; person_name: string | null; person_kind: 'person' | 'pet' | null; person_species: string | null; last_done_on: string | null };
 
 const ITEM_SELECT = `
-  SELECT i.*, a.name AS asset_name, a.odometer_km AS asset_odometer, a.kind AS asset_kind, p.name AS person_name,
+  SELECT i.*, a.name AS asset_name, a.odometer_km AS asset_odometer, a.kind AS asset_kind, p.name AS person_name, p.kind AS person_kind, p.species AS person_species,
          (SELECT MAX(l.done_on) FROM upkeep_log l WHERE l.item_id = i.id) AS last_done_on
     FROM upkeep_items i
     LEFT JOIN upkeep_assets a ON a.id = i.asset_id
@@ -34,7 +35,7 @@ const ITEM_SELECT = `
 const ACTIVE = 'i.archived_at IS NULL AND (a.id IS NULL OR a.archived_at IS NULL)';
 
 function toView(r: ItemRow, today: ISODate): UpkeepItemView {
-  const { asset_odometer, asset_kind: _k, ...rest } = r;
+  const { asset_odometer, asset_kind: _k, person_kind: _pk, person_species: _ps, ...rest } = r;
   return { ...rest, status: r.archived_at ? 'ok' : dueStatus(r, today, asset_odometer) };
 }
 
@@ -273,6 +274,10 @@ export function register(router: Router, providers: TimedItemProvider[]): void {
   router.post('/api/upkeep/items', async ({ request, env, settings }) => {
     const b = await readJson(request);
     const f = parseItem(b);
+    if (!('show_details' in b) && f.person_id) {
+      const owner = await first<{ kind: string }>(env, 'SELECT kind FROM people WHERE id = ?', f.person_id);
+      if (owner?.kind === 'pet') f.show_details = 1;
+    }
     const lastDone = optDate(b, 'last_done_on');
     const km = int(b, 'odometer_km', { required: false, min: 0, max: 10_000_000 });
     const id = await insertItem(env, settings, f, lastDone, km);
@@ -376,12 +381,23 @@ export function register(router: Router, providers: TimedItemProvider[]): void {
   });
 
   // ---- templates
-  router.get('/api/upkeep/templates', async () => json({ templates: TEMPLATES }));
+  router.get('/api/upkeep/templates', async ({ env, url }) => {
+    const pid = url.searchParams.get('person_id');
+    if (pid === null) return json({ templates: TEMPLATES });
+    // person_id= (empty) is "me"; a person id picks person or pet templates (pets by species)
+    if (pid === '') return json({ templates: templatesFor(null) });
+    const owner = await first<{ kind: 'person' | 'pet'; species: string | null }>(env, 'SELECT kind, species FROM people WHERE id = ?', pid);
+    if (!owner) throw notFound('Person not found');
+    return json({ templates: templatesFor(owner) });
+  });
 
   router.post('/api/upkeep/templates/apply', async ({ request, env, settings }) => {
     const b = await readJson(request);
     const assetId = str(b, 'asset_id', { required: false, max: 80 });
     const personId = str(b, 'person_id', { required: false, max: 80 });
+    const owner = personId ? await first<{ kind: 'person' | 'pet'; species: string | null }>(env, 'SELECT kind, species FROM people WHERE id = ?', personId) : null;
+    if (personId && !owner) throw badRequest('Person not found');
+    const ownerKind = owner?.kind ?? 'person';
     if (!Array.isArray(b.items) || !b.items.length || b.items.length > 40) throw badRequest('items must be a list of 1-40 templates');
     const today = todayIn(settings.timezone);
     type Pending = { fields: ItemFields; lastDone: ISODate | null };
@@ -394,7 +410,10 @@ export function register(router: Router, providers: TimedItemProvider[]): void {
       const tpl = TEMPLATES.find((t) => t.key === str(entry, 'key', { max: 60 }));
       if (!tpl) throw badRequest(`Unknown template ${String(entry.key)}`);
       const isHealth = tpl.area === 'health';
-      if (!isHealth && !assetId) throw badRequest(`Choose a ${tpl.area === 'car' ? 'vehicle' : 'home'} for "${tpl.title}"`);
+      const title = tr(settings, `upkeep.tpl.${tpl.key}`);
+      if (isHealth && tpl.for === 'pet' && ownerKind === 'pet' && !tpl.key.startsWith(`pet.${speciesGroup(owner?.species)}.`)) throw badRequest(`"${title}" is for another kind of pet`);
+      if (isHealth && tpl.for !== ownerKind) throw badRequest(tpl.for === 'pet' ? `"${title}" is for a pet` : `"${title}" is not for a pet`);
+      if (!isHealth && !assetId) throw badRequest(`Choose a ${tpl.area === 'car' ? 'vehicle' : 'home'} for "${title}"`);
       const asset = isHealth ? null : assetId;
       const person = isHealth ? personId : null;
       const dup = await first(env,
@@ -410,21 +429,21 @@ export function register(router: Router, providers: TimedItemProvider[]): void {
           due = `${y}-${String(tpl.fixed_month).padStart(2, '0')}-01`;
           if (due < today) due = `${y + 1}-${String(tpl.fixed_month).padStart(2, '0')}-01`;
         }
-        if (!due) throw badRequest(`"${tpl.title}" needs a due date`);
+        if (!due) throw badRequest(`"${title}" needs a due date`);
         const p = parseDate(due);
         rrule = yearlyOn(p.m, p.d);
       } else if (tpl.is_renewal && !due) {
-        throw badRequest(`"${tpl.title}" needs its real expiry date`);
+        throw badRequest(`"${title}" needs its real expiry date`);
       } else if (tpl.schedule === 'once' && !due) {
-        throw badRequest(`"${tpl.title}" needs a due date`);
+        throw badRequest(`"${title}" needs a due date`);
       }
       pending.push({
         lastDone: tpl.schedule === 'after_done' ? lastDone : null,
         fields: {
-          area: tpl.area, asset_id: asset, person_id: person, title: tpl.title, template_key: tpl.key, health_kind: tpl.health_kind,
+          area: tpl.area, asset_id: asset, person_id: person, title, template_key: tpl.key, health_kind: tpl.health_kind,
           is_renewal: tpl.is_renewal, schedule: tpl.schedule, interval_months: tpl.interval_months, interval_km: tpl.interval_km,
           fixed_rrule: rrule, next_due_date: tpl.schedule === 'after_done' ? (lastDone ? null : due) : due, next_due_km: null,
-          lead_days: tpl.lead_days, show_details: 0, notes: null,
+          lead_days: tpl.lead_days, show_details: ownerKind === 'pet' && isHealth ? 1 : 0, notes: null,
         },
       });
     }
@@ -484,7 +503,7 @@ export const provider: TimedItemProvider = {
     const rows = await all<ItemRow>(env, `${ITEM_SELECT} WHERE ${ACTIVE} AND i.next_due_date IS NOT NULL`);
     return rows.map((r) => makeItem({
       module: 'upkeep', entityId: r.id, kind: r.is_renewal ? 'renewal_due' : 'upkeep_due',
-      title: timedTitle(r, r.person_name),
+      title: timedTitle(r, r.person_name && r.person_kind ? { name: r.person_name, kind: r.person_kind } : null, settings),
       notes: r.area === 'health' && !r.show_details ? null : r.notes,
       date: r.next_due_date!, tz: settings.timezone,
       alertsMinutesBefore: [...new Set([nineAm(r.lead_days), nineAm(0)])],
@@ -498,6 +517,7 @@ export const nudgeProvider: NudgeProvider = {
   async listNudges(env, settings) {
     const today = todayIn(settings.timezone);
     const out: Nudge[] = [];
+    const nf = new Intl.NumberFormat(settings.locale);
     const rows = await all<ItemRow>(env, `${ITEM_SELECT} WHERE ${ACTIVE} AND i.asset_id IS NOT NULL AND a.kind = 'vehicle'`);
     for (const r of rows) {
       if (r.next_due_km === null) continue;
@@ -507,8 +527,9 @@ export const nudgeProvider: NudgeProvider = {
       out.push({
         id: `upkeep:km:${r.id}:${r.next_due_km}`, module: 'upkeep', kind: 'upkeep_km_due',
         severity: status === 'overdue' ? 'bad' : 'warn',
-        title: status === 'overdue' ? `${r.title} is overdue` : `${r.title} is coming up`,
-        body: `${r.asset_name}: due at ${r.next_due_km} km` + (left === null ? '' : left <= 0 ? ` (${-left} km over)` : ` (${left} km to go, within ${KM_SOON} km)`),
+        title: tr(settings, status === 'overdue' ? 'upkeep.nudge.km_overdue' : 'upkeep.nudge.km_soon', { title: r.title }),
+        body: tr(settings, 'upkeep.nudge.km_body', { asset: r.asset_name ?? '', km: nf.format(r.next_due_km) })
+          + (left === null ? '' : ' ' + (left <= 0 ? tr(settings, 'upkeep.nudge.km_over', { km: nf.format(-left) }) : tr(settings, 'upkeep.nudge.km_left', { km: nf.format(left) }))),
         push: true, actions: [],
       });
     }
@@ -520,8 +541,8 @@ export const nudgeProvider: NudgeProvider = {
       if (a.odometer_on && diffDays(a.odometer_on, today) <= 60) continue;
       out.push({
         id: `upkeep:odometer:${a.id}:${today.slice(0, 7)}`, module: 'upkeep', kind: 'upkeep_odometer', severity: 'info',
-        title: `Update the odometer for ${a.name}`,
-        body: 'Your km-based maintenance reminders need a recent reading.',
+        title: tr(settings, 'upkeep.nudge.odometer_title', { name: a.name }),
+        body: tr(settings, 'upkeep.nudge.odometer_body'),
         push: false, actions: [],
       });
     }

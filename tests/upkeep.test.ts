@@ -2,8 +2,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { advanceAfterDone, advanceFixed, dueStatus, GENERIC_HEALTH_TITLES, timedTitle, validateItem } from '../worker/modules/upkeep-schedule.ts';
-import { TEMPLATES } from '../worker/modules/upkeep-templates.ts';
+import { TEMPLATES, templatesFor } from '../worker/modules/upkeep-templates.ts';
+import { DEFAULT_SETTINGS } from '../worker/core/db.ts';
 import type { HealthKind } from '../shared/types.ts';
+
+const EN = { uiLanguage: 'en' as const };
+const PT = { uiLanguage: 'pt-BR' as const };
+const ANA = { name: 'Ana', kind: 'person' as const };
+const THOR = { name: 'Thor', kind: 'pet' as const };
+void DEFAULT_SETTINGS;
 
 test('advanceAfterDone month end and leap year', () => {
   assert.equal(advanceAfterDone({ interval_months: 1, interval_km: null }, '2027-01-31', null).next_due_date, '2027-02-28');
@@ -45,16 +52,16 @@ test('dueStatus whichever first', () => {
 test('health titles never leak', () => {
   const kinds: (HealthKind | null)[] = ['appointment', 'checkup', 'vaccine', 'prescription', 'exam', 'other', null];
   for (const k of kinds) {
-    const t = timedTitle({ area: 'health', title: 'Psychiatrist Dr X', health_kind: k, show_details: 0 }, 'Ana');
+    const t = timedTitle({ area: 'health', title: 'Psychiatrist Dr X', health_kind: k, show_details: 0 }, ANA, EN);
     assert.ok(!t.includes('Psychiatrist') && !t.includes('Ana'), t);
     assert.equal(t, GENERIC_HEALTH_TITLES[k ?? 'none']);
   }
   assert.equal(GENERIC_HEALTH_TITLES.vaccine, 'Vaccine due');
   assert.equal(GENERIC_HEALTH_TITLES.checkup, 'Health appointment');
   assert.equal(GENERIC_HEALTH_TITLES.none, 'Health reminder');
-  assert.equal(timedTitle({ area: 'health', title: 'Dentist', health_kind: 'checkup', show_details: 1 }, 'Ana'), 'Dentist — Ana');
-  assert.equal(timedTitle({ area: 'health', title: 'Dentist', health_kind: 'checkup', show_details: 1 }, null), 'Dentist');
-  assert.equal(timedTitle({ area: 'car', title: 'Oil change', health_kind: null, show_details: 0 }, 'Ana'), 'Oil change');
+  assert.equal(timedTitle({ area: 'health', title: 'Dentist', health_kind: 'checkup', show_details: 1 }, ANA, EN), 'Dentist — Ana');
+  assert.equal(timedTitle({ area: 'health', title: 'Dentist', health_kind: 'checkup', show_details: 1 }, null, EN), 'Dentist');
+  assert.equal(timedTitle({ area: 'car', title: 'Oil change', health_kind: null, show_details: 0 }, ANA, EN), 'Oil change');
 });
 
 const ok = { area: 'home' as const, schedule: 'after_done' as const, interval_months: 6, interval_km: null, fixed_rrule: null, next_due_date: null, person_id: null, asset_id: null, asset_kind: null, health_kind: null, lead_days: 14 };
@@ -86,7 +93,7 @@ test('templates are well-formed', () => {
   assert.equal(new Set(keys).size, keys.length);
   for (const k of ['home.ac_filter', 'car.oil', 'car.ipva', 'health.dentist', 'health.prescription']) assert.ok(keys.includes(k), k);
   for (const t of TEMPLATES) {
-    assert.ok(t.key.startsWith(t.area + '.'), t.key);
+    assert.ok(t.key.startsWith(t.area + '.') || (t.for === 'pet' && t.key.startsWith('pet.')), t.key);
     const err = validateItem({
       area: t.area, schedule: t.schedule, interval_months: t.interval_months, interval_km: t.interval_km,
       fixed_rrule: t.schedule === 'fixed' ? 'FREQ=YEARLY;BYMONTH=4;BYMONTHDAY=1' : null,
@@ -100,4 +107,26 @@ test('templates are well-formed', () => {
   }
   assert.equal(TEMPLATES.find((t) => t.key === 'car.oil')!.interval_km, 10000);
   assert.equal(TEMPLATES.find((t) => t.key === 'health.flu_vaccine')!.fixed_month, 4);
+});
+
+test('pet generic title (en + pt)', () => {
+  const item = { area: 'health' as const, title: 'Rabies vaccine', health_kind: 'vaccine' as const, show_details: 0 as const };
+  assert.equal(timedTitle(item, THOR, EN), 'Pet care');
+  assert.equal(timedTitle(item, THOR, PT), 'Cuidados do pet');
+  assert.equal(timedTitle(item, ANA, PT), 'Vacina pendente');
+  assert.equal(timedTitle({ ...item, show_details: 1 }, THOR, EN), 'Thor: Rabies vaccine');
+  assert.equal(timedTitle({ ...item, show_details: 1 }, ANA, EN), 'Rabies vaccine — Ana');
+});
+
+test('pet templates only for pets, filtered by species', () => {
+  const pet = TEMPLATES.filter((t) => t.for === 'pet');
+  assert.deepEqual(pet.map((t) => t.key).sort(), ['pet.cat.checkup', 'pet.cat.deworm', 'pet.cat.rabies', 'pet.cat.v4', 'pet.dog.checkup', 'pet.dog.deworm', 'pet.dog.flea', 'pet.dog.rabies', 'pet.dog.v10', 'pet.other.checkup']);
+  for (const t of pet) { assert.equal(t.area, 'health'); assert.ok(['vaccine', 'other', 'checkup'].includes(t.health_kind!)); }
+  assert.equal(TEMPLATES.find((t) => t.key === 'pet.dog.flea')!.interval_months, 1);
+  assert.equal(TEMPLATES.find((t) => t.key === 'pet.dog.deworm')!.interval_months, 3);
+  assert.ok(TEMPLATES.filter((t) => t.for === 'person').every((t) => !t.key.startsWith('pet.')));
+  assert.ok(templatesFor({ kind: 'pet', species: 'dog' }).every((t) => t.key.startsWith('pet.dog.')));
+  assert.ok(templatesFor({ kind: 'pet', species: 'cat' }).every((t) => t.key.startsWith('pet.cat.')));
+  assert.deepEqual(templatesFor({ kind: 'pet', species: 'ferret' }).map((t) => t.key), ['pet.other.checkup']);
+  assert.ok(templatesFor(null).every((t) => t.for === 'person'));
 });
