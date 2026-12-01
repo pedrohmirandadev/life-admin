@@ -137,7 +137,7 @@ export default function ImportPage() {
       <Group>
         {data.batches.length ? data.batches.map((b) => (
           <Row key={b.id} icon="import" color={b.undone_at ? 'var(--gray)' : 'var(--blue)'} title={b.file_name || sourceLabel(b.source) || b.source}
-            sub={`${fmtDate(b.created_at.slice(0, 10))} · ${t('money.batch_counts', { count: b.rows_new, new: b.rows_new, skipped: b.rows_duplicate })}`}
+            sub={`${fmtDate(b.created_at.slice(0, 10))} · ${`${t('money.batch_new', { count: b.rows_new })}, ${t('money.batch_skipped', { count: b.rows_duplicate })}`}`}
             value={b.undone_at ? <Chip tone="muted">{t('money.undone')}</Chip> : undefined}>
             {!b.undone_at && (
               <button className="small secondary" onClick={async () => {

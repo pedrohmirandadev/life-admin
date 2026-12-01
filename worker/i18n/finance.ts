@@ -68,7 +68,7 @@ export const pt: Record<keyof typeof en, string> = {
   'finance.when_tomorrow': 'amanhã',
   'finance.when_days': 'em {n} dias',
   'finance.sub_suggest_title': '{payee} é uma assinatura?',
-  'finance.sub_suggest_body_yearly': 'Cobrado {amount} uma vez por ano.',
+  'finance.sub_suggest_body_yearly': 'Cobrança de {amount} uma vez por ano.',
   'finance.sub_suggest_body_monthly': 'Cobrança de {amount} todo mês — {year} por ano.',
   'finance.action_add_sub': 'Adicionar como assinatura',
   'finance.action_not_sub': 'Não é assinatura',
