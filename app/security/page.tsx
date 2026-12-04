@@ -26,7 +26,7 @@ export default function SecurityPage() {
     return { passkeys, vaultIds: new Set(prf.entries.map((e) => e.credential_id)) };
   });
 
-  const header = <PageHeader title={t('vault.sec.title')} subtitle={t('vault.sec.subtitle')} back={{ href: '/more', label: t('vault.sec.more') }} />;
+  const header = <PageHeader title={t('vault.sec.title')} subtitle={t('vault.sec.subtitle')} />;
 
   async function saveLock(e: FormEvent<HTMLFormElement>): Promise<void> {
     e.preventDefault();

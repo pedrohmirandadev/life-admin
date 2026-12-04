@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { translate, EN, PT } from '../lib/i18n/index.ts';
 import { translateFrom } from '../shared/i18n.ts';
 import { tr } from '../worker/core/i18n.ts';
-import { fmtDate, fmtMonth, relDay } from '../lib/format.ts';
+import { fmtDate, fmtMonth, relDay, whenFromNow } from '../lib/format.ts';
 import { checkSource } from '../scripts/check-i18n.ts';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -98,6 +98,23 @@ test('date words follow the UI language (en-GB vs pt-BR), English by default', (
   assert.match(fmtMonth('2026-12', true, 'pt-BR'), /dezembro.*2026/i);
   assert.equal(relDay('2026-12-01', '2026-12-01'), 'Today');
   assert.equal(relDay('2026-12-02', '2026-12-01', 'pt-BR'), 'Amanhã');
+});
+
+test('whenFromNow says relative days, weeks and months in both languages', () => {
+  const today = '2026-12-04';
+  const cases: [string, string, string][] = [
+    ['2026-12-04', 'Today', 'Hoje'],
+    ['2026-12-05', 'Tomorrow', 'Amanhã'],
+    ['2026-12-03', 'Yesterday', 'Ontem'],
+    ['2026-11-29', '5 days ago', 'Há 5 dias'],
+    ['2026-12-09', 'In 5 days', 'Em 5 dias'],
+    ['2026-12-24', 'In 3 weeks', 'Em 3 semanas'],
+    ['2027-03-04', 'In 3 months', 'Em 3 meses'],
+  ];
+  for (const [iso, en, pt] of cases) {
+    assert.equal(whenFromNow(iso, today, 'en'), en, iso);
+    assert.equal(whenFromNow(iso, today, 'pt-BR'), pt, iso);
+  }
 });
 
 test('check-i18n flags literal JSX text and passes t() calls', () => {

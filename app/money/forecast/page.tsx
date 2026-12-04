@@ -5,7 +5,7 @@ import { get } from '../../../lib/api';
 import { fmtDate } from '../../../lib/format';
 import type { Forecast } from '../../../shared/types';
 import { useT } from '../../../components/app-context';
-import { ErrorCard, ForecastChart, Group, Loading, PageHeader, Row, Section, Segmented, useLoad, useMoney, Empty } from '../../../components/ui';
+import { ErrorCard, ForecastChart, Group, GroupHead, Loading, PageHeader, Row, Section, Segmented, useLoad, useMoney, Empty } from '../../../components/ui';
 
 export default function ForecastPage() {
   const m = useMoney();
@@ -32,7 +32,7 @@ export default function ForecastPage() {
       <Section title={t('money.day_by_day')} />
       {withEvents.length ? withEvents.map((d) => (
         <div key={d.date}>
-          <p className="group-foot">{fmtDate(d.date)} · {t('money.balance_lc', { amount: m.short(d.balance_minor) })}</p>
+          <GroupHead title={fmtDate(d.date, { weekday: 'long', day: 'numeric', month: 'long' })} aside={`${t('money.balance')} ${m.short(d.balance_minor)}`} />
           <Group>
             {d.events.map((e, i) => (
               <Row key={i} icon={e.kind === 'income' ? 'income' : e.kind === 'card_bill' ? 'card' : e.kind === 'goal_deposit' ? 'piggy' : 'repeat'}

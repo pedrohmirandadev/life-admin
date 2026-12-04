@@ -6,10 +6,10 @@ import { parseMoney } from '../../../lib/money';
 import type { Account, Bill, Category, Nudge } from '../../../shared/types';
 import { useApp, useT } from '../../../components/app-context';
 import { str } from '../../../components/FormDialog';
-import { Chip, Empty, ErrorCard, Group, Loading, NudgeList, PageHeader, Row, Section, optional, useLoad, useMoney } from '../../../components/ui';
+import { AddRow, Chip, Empty, ErrorCard, Group, Loading, NudgeList, PageHeader, Row, Section, optional, useLoad, useMoney } from '../../../components/ui';
 
 export default function BillsPage() {
-  const { today, openForm, toast, confirm } = useApp();
+  const { today, openForm, toast } = useApp();
   const t = useT();
   const m = useMoney();
   const { data, error, reload } = useLoad(async () => {
@@ -48,6 +48,11 @@ export default function BillsPage() {
       toast(t('money.saved'));
       reload();
     },
+    danger: b ? {
+      label: t('money.delete'),
+      confirm: t('money.delete_named', { name: b.payee }),
+      run: async () => { await del(`/api/bills/${b.id}`); toast(t('common.deleted')); reload(); },
+    } : undefined,
   });
 
   const monthlyCost = (b: Bill): number => (b.interval_months === 12 ? Math.round(b.amount_minor / 12) : b.amount_minor);
@@ -56,19 +61,15 @@ export default function BillsPage() {
     const list = data.bills.filter((b) => kinds.includes(b.kind));
     return (
       <>
-        <Section title={title} action={<button className="small" onClick={() => edit(undefined, addKind)}>{t('money.add')}</button>} />
+        <Section title={title} />
         <Group>
           {list.length ? list.map((b) => (
             <Row key={b.id} icon={b.kind === 'income' ? 'income' : 'repeat'} color={b.kind === 'income' ? 'var(--green)' : b.kind === 'subscription' ? 'var(--indigo)' : 'var(--orange)'}
               title={<>{b.payee} {!b.active && <Chip tone="muted">{t('money.paused')}</Chip>} {b.interval_months === 12 && <Chip>{t('money.yearly')}</Chip>}</>}
               sub={b.next_date ? t('money.next_date', { date: fmtDate(b.next_date) }) : undefined}
-              value={m.money(b.amount_minor)} valueClass={b.kind === 'income' ? 'good' : ''} onClick={() => edit(b)}>
-              <button className="small secondary" onClick={async (e) => {
-                e.stopPropagation();
-                if (await confirm(t('money.delete_named', { name: b.payee }))) { await del(`/api/bills/${b.id}`); reload(); }
-              }}>{t('money.delete')}</button>
-            </Row>
+              value={m.money(b.amount_minor)} valueClass={b.kind === 'income' ? 'good' : ''} onClick={() => edit(b)} />
           )) : <Empty>{t('money.nothing_yet')}</Empty>}
+          <AddRow label={t(addKind === 'income' ? 'money.add_income_row' : addKind === 'subscription' ? 'money.add_subscription' : 'money.add_bill')} onClick={() => edit(undefined, addKind)} />
         </Group>
       </>
     );

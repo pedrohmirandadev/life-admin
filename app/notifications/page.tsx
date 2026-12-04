@@ -34,7 +34,7 @@ export default function NotificationsPage() {
   const [busy, setBusy] = useState(false);
   useEffect(() => setEnv(detect()), []);
 
-  const header = <PageHeader title={t('reminders.notif_title')} subtitle={t('reminders.notif_subtitle')} back={{ href: '/more', label: t('reminders.notif_back_more') }} />;
+  const header = <PageHeader title={t('reminders.notif_title')} subtitle={t('reminders.notif_subtitle')} />;
   if (error) return <>{header}<ErrorCard error={error} retry={reload} /></>;
   if (!data || !env) return <>{header}<Loading /></>;
 

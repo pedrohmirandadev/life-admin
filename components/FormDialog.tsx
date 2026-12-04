@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useT } from './app-context';
 
 export type FieldType = 'text' | 'number' | 'date' | 'month' | 'time' | 'password' | 'select' | 'textarea' | 'checkbox' | 'file';
@@ -30,6 +30,11 @@ export interface FormSpec {
   submitLabel?: string;
   extra?: ReactNode;
   onSubmit: (values: FormValues) => Promise<void>;
+  /**
+   * Optional destructive action shown on the right, e.g. "Delete". Tapping it asks `confirm` inside the sheet;
+   * `run` does the work (no confirm() of its own) and the sheet closes when it succeeds.
+   */
+  danger?: { label: string; confirm: string; run: () => Promise<void> };
 }
 
 const initial = (fields: Field[]): FormValues =>
@@ -40,6 +45,14 @@ export function FormDialog({ spec, onClose }: { spec: FormSpec; onClose: () => v
   const [values, setValues] = useState<FormValues>(() => initial(spec.fields));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  // Keyboard focus follows the delete question: to its Cancel when it opens, back to the delete button when it closes.
+  const dangerRef = useRef<HTMLButtonElement>(null);
+  const wasConfirming = useRef(false);
+  useEffect(() => {
+    if (wasConfirming.current && !confirming) dangerRef.current?.focus();
+    wasConfirming.current = confirming;
+  }, [confirming]);
   const t = useT();
   const set = (name: string, v: string | boolean | File | null): void => setValues((old) => ({ ...old, [name]: v }));
 
@@ -53,6 +66,21 @@ export function FormDialog({ spec, onClose }: { spec: FormSpec; onClose: () => v
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : t('common.error'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runDanger(): Promise<void> {
+    if (!spec.danger) return;
+    setError(null);
+    setBusy(true);
+    try {
+      await spec.danger.run();
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('common.error'));
+      setConfirming(false);
     } finally {
       setBusy(false);
     }
@@ -96,10 +124,25 @@ export function FormDialog({ spec, onClose }: { spec: FormSpec; onClose: () => v
       })}
       {spec.extra}
       {error && <p className="error">{error}</p>}
-      <div className="actions">
-        <button type="submit" disabled={busy}>{busy ? t('common.saving') : spec.submitLabel ?? t('common.save')}</button>
-        <button type="button" className="secondary" onClick={onClose}>{t('common.cancel')}</button>
-      </div>
+      {confirming && spec.danger ? (
+        // Asked inside the sheet, so "Cancel" goes back to the form with the edits intact,
+        // and a failure shows here instead of vanishing with a replaced dialog.
+        <div className="confirm-strip" role="alertdialog" aria-label={spec.danger.confirm}>
+          <p>{spec.danger.confirm}</p>
+          <div className="actions">
+            <button type="button" className="destructive" disabled={busy} onClick={runDanger}>{busy ? t('common.working') : spec.danger.label}</button>
+            <button type="button" className="secondary" autoFocus disabled={busy} onClick={() => setConfirming(false)}>{t('common.cancel')}</button>
+          </div>
+        </div>
+      ) : (
+        <div className="actions">
+          <button type="submit" disabled={busy}>{busy ? t('common.saving') : spec.submitLabel ?? t('common.save')}</button>
+          <button type="button" className="secondary" onClick={onClose}>{t('common.cancel')}</button>
+          {spec.danger && (
+            <button type="button" ref={dangerRef} className="danger push-right" disabled={busy} onClick={() => { setError(null); setConfirming(true); }}>{spec.danger.label}</button>
+          )}
+        </div>
+      )}
     </form>
   );
 }

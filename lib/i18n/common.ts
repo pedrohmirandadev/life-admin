@@ -58,6 +58,17 @@ export const en = {
   'common.gift.needs_person': 'No one called “{name}” yet. Add them?',
   'common.gift.add_person': 'Add person',
   'common.gift.more_than_one': 'More than one {name}: add it from their page',
+  'common.working': 'Working…',
+  'common.deleted': 'Deleted',
+  'common.removed': 'Removed',
+  'common.when.days_ago_one': '{count} day ago',
+  'common.when.days_ago_other': '{count} days ago',
+  'common.when.in_days_one': 'In {count} day',
+  'common.when.in_days_other': 'In {count} days',
+  'common.when.in_weeks_one': 'In {count} week',
+  'common.when.in_weeks_other': 'In {count} weeks',
+  'common.when.in_months_one': 'In {count} month',
+  'common.when.in_months_other': 'In {count} months',
 } as const;
 
 export const pt: Record<keyof typeof en, string> = {
@@ -116,4 +127,15 @@ export const pt: Record<keyof typeof en, string> = {
   'common.gift.needs_person': 'Ainda não tem ninguém chamado “{name}”. Adicionar?',
   'common.gift.add_person': 'Adicionar pessoa',
   'common.gift.more_than_one': 'Tem mais de uma pessoa chamada {name}: adicione pela página dela',
+  'common.working': 'Aguarde…',
+  'common.deleted': 'Excluído',
+  'common.removed': 'Removido',
+  'common.when.days_ago_one': 'Há {count} dia',
+  'common.when.days_ago_other': 'Há {count} dias',
+  'common.when.in_days_one': 'Em {count} dia',
+  'common.when.in_days_other': 'Em {count} dias',
+  'common.when.in_weeks_one': 'Em {count} semana',
+  'common.when.in_weeks_other': 'Em {count} semanas',
+  'common.when.in_months_one': 'Em {count} mês',
+  'common.when.in_months_other': 'Em {count} meses',
 };

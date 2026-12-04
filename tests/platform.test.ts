@@ -6,6 +6,7 @@ import { collectNudges, collectNudgesDetailed, type NudgeProvider } from '../wor
 import { normalizePayee } from '../worker/core/text.ts';
 import { randomToken, sha256Hex } from '../worker/core/auth.ts';
 import { getSettings } from '../worker/core/db.ts';
+import { readFileSync } from 'node:fs';
 import { createD1, applyMigrations, createR2 } from '../scripts/shims.ts';
 import type { Env } from '../worker/env.ts';
 import type { Nudge } from '../shared/types.ts';
@@ -110,4 +111,19 @@ test('text: normalizePayee makes statement names comparable', () => {
   assert.equal(normalizePayee('PG *Spotify'), 'spotify');
   assert.equal(normalizePayee('Uber *Trip HELP.UBER.COM'), 'uber trip help uber com');
   assert.equal(normalizePayee(''), '');
+});
+
+test('outdated database: a missing table/column answers 503 with the migrate command, not a generic 500', async () => {
+  const DB = createD1();
+  DB.raw.exec(readFileSync(new URL('../migrations/0001_init.sql', import.meta.url), 'utf8')); // only v1 applied
+  const old: Env = { DB, VAULT: createR2(), APP_PASSWORD: 'pw-for-tests', SESSION_SECRET: 'y'.repeat(40) };
+  const login = await handle(new Request(`${ORIGIN}/api/login`, {
+    method: 'POST', headers: { origin: ORIGIN, 'content-type': 'application/json' }, body: JSON.stringify({ password: 'pw-for-tests' }),
+  }), old);
+  const c = (login.headers.get('set-cookie') ?? '').split(';')[0]!;
+  const res = await handle(new Request(`${ORIGIN}/api/accounts`, { headers: { origin: ORIGIN, cookie: c } }), old);
+  assert.equal(res.status, 503);
+  const body = await res.json() as { error: string };
+  assert.match(body.error, /database/i);
+  assert.match(body.error, /migrations apply life-admin --remote/);
 });

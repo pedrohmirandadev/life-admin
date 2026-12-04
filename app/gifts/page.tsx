@@ -1,14 +1,16 @@
 'use client';
 
-import Link from 'next/link';
 import { get, post } from '../../lib/api';
+import { fmtDate } from '../../lib/format';
 import type { PersonWithNext } from '../../shared/types';
 import { useApp, useT } from '../../components/app-context';
 import { str } from '../../components/FormDialog';
-import { Empty, ErrorCard, Loading, PageHeader, QuickGift, useLoad } from '../../components/ui';
+import {
+  AddRow, Avatar, Chip, Empty, ErrorCard, Group, Loading, PageHeader, QuickGift, Row, Section, useLoad, whenFromNow,
+} from '../../components/ui';
 
 export default function GiftsPage() {
-  const { openForm, toast } = useApp();
+  const { openForm, toast, today } = useApp();
   const t = useT();
   const { data, error, reload } = useLoad(async () => (await get<{ people: PersonWithNext[] }>('/api/people')).people);
 
@@ -41,32 +43,29 @@ export default function GiftsPage() {
   if (error) return <>{header}<ErrorCard error={error} retry={reload} /></>;
   if (!data) return <>{header}<Loading /></>;
 
+  const occasionName = (p: PersonWithNext): string =>
+    !p.next ? '' : p.next.type === 'birthday' ? t('gifts.birthday') : p.next.label || t(`gifts.kind_${p.next.type}`);
+
   return (
     <>
       {header}
-      <div className="card"><h2>{t('gifts.quick_idea')}</h2><QuickGift onSaved={reload} /></div>
       <div className="card">
-        {data.length ? (
-          <ul className="list">
-            {data.map((p) => (
-              <li key={p.id}>
-                <Link className="item row" href={`/gifts/person?id=${encodeURIComponent(p.id)}`}>
-                  <div>
-                    <div className="title">{p.kind === 'pet' && <span title={t('gifts.pet_badge')} role="img" aria-label={t('gifts.pet_badge')}>🐾 </span>}{p.name}</div>
-                    <div className="sub">
-                      {p.next
-                        ? `${p.next.type === 'birthday' ? t('gifts.birthday') : p.next.label || t(`gifts.kind_${p.next.type}`)} ${p.next.days_until === 0 ? t('gifts.today') : t('gifts.in_days', { count: p.next.days_until ?? 0 })}`
-                        : t('gifts.no_dates')}
-                    </div>
-                  </div>
-                  <span className="chip muted">{t('gifts.ideas', { count: p.ideas_count })}</span>
-                </Link>
-              </li>
-            ))}
-          </ul>
-        ) : <Empty>{t('gifts.empty_people')}</Empty>}
-        <button className="secondary full" onClick={addPerson}>{t('gifts.add_person')}</button>
+        <p className="muted small" style={{ margin: '0 0 10px' }}>{t('gifts.quick_hint')}</p>
+        <QuickGift onSaved={reload} />
       </div>
+      <Section title={t('gifts.people')} />
+      <Group>
+        {data.length === 0 && <Empty>{t('gifts.empty_people')}</Empty>}
+        {data.map((p) => (
+          <Row key={p.id} lead={<Avatar name={p.name} />} href={`/gifts/person?id=${encodeURIComponent(p.id)}`}
+            title={<>{p.kind === 'pet' && <span title={t('gifts.pet_badge')} role="img" aria-label={t('gifts.pet_badge')}>🐾 </span>}{p.name}</>}
+            sub={!p.next?.next_date ? t('gifts.no_dates')
+              : (p.next.days_until ?? 0) < 14 ? `${occasionName(p)} ${whenFromNow(p.next.next_date, today).toLowerCase()}`
+                : t('gifts.on_date', { occasion: occasionName(p), date: fmtDate(p.next.next_date, { day: 'numeric', month: 'long' }) })}
+            value={p.ideas_count ? <Chip tone="muted">{t('gifts.ideas', { count: p.ideas_count })}</Chip> : undefined} />
+        ))}
+        <AddRow label={t('gifts.add_person')} onClick={addPerson} />
+      </Group>
     </>
   );
 }

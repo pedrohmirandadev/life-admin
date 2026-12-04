@@ -102,12 +102,11 @@ export default function HomePage() {
           <Group>
             <Row icon="money" color="var(--blue)" href="/money" title={t('shell.home.spent')}
               sub={budgetTotal > 0 ? t('shell.home.budget', { amount: m.short(budgetTotal) }) : t('shell.home.no_budget')}
-              value={spent === null ? '—' : m.short(spent)} />
-            {budgetTotal > 0 && spent !== null && (
-              <div className="cell"><div className="cell-body" style={{ display: 'block' }}>
+              value={spent === null ? '—' : m.short(spent)}>
+              {budgetTotal > 0 && spent !== null && (
                 <Bar value={spent / budgetTotal} tone={spent > budgetTotal ? 'bad' : spent > budgetTotal * 0.85 ? 'warn' : 'good'} />
-              </div></div>
-            )}
+              )}
+            </Row>
             {watch.map((b) => (
               <Row key={b.budget_id} icon="chart" color={b.status === 'over' ? 'var(--red)' : 'var(--orange)'} href="/money"
                 title={catLabel(t, b.category_id, b.category)} sub={t('shell.home.of', { spent: m.short(b.spent_minor), limit: m.short(b.available_minor) })}

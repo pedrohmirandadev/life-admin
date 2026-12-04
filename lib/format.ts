@@ -51,6 +51,18 @@ export function relDay(iso: string, today: string, lang: UiLanguage = currentLan
   return fmtDate(iso, undefined, lang);
 }
 
+/** "Today", "Tomorrow", "Yesterday", "3 days ago", "In 5 days", "In 3 weeks", "In 4 months" in the UI language. */
+export function whenFromNow(iso: string, today: string, lang: UiLanguage = currentLang): string {
+  const n = daysBetween(today, iso);
+  if (n === 0) return translate(lang, 'common.today');
+  if (n === 1) return translate(lang, 'common.tomorrow');
+  if (n === -1) return translate(lang, 'common.yesterday');
+  if (n < 0) return translate(lang, 'common.when.days_ago', { count: -n });
+  if (n < 14) return translate(lang, 'common.when.in_days', { count: n });
+  if (n < 60) return translate(lang, 'common.when.in_weeks', { count: Math.round(n / 7) });
+  return translate(lang, 'common.when.in_months', { count: Math.round(n / 30) });
+}
+
 /** Month of the first deposit: this month if payday hasn't passed yet, otherwise next month. */
 export function firstDepositMonth(today: string, payday = 5): string {
   return Number(today.slice(8, 10)) > payday ? addMonthKey(today.slice(0, 7), 1) : today.slice(0, 7);

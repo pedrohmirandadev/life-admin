@@ -303,7 +303,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const reopen = (): void => { setAuth('loading'); void boot(); };
 
   let body: ReactNode;
-  if (auth === 'loading') body = <p className="muted center pad">{t('common.loading')}</p>;
+  if (auth === 'loading') body = <div className="loading" role="status" aria-label={t('common.loading')}><span className="spinner" /></div>;
   else if (auth === 'error') body = <div className="card"><p className="error">{fatal}</p><button onClick={() => void boot()}>{t('common.try_again')}</button></div>;
   else if (auth === 'out' || auth === 'locked') body = <Login key={auth} mode={auth} onDone={reopen} onSignOut={signOut} t={t} />;
   else body = api ? children : null;

@@ -4,16 +4,18 @@ import { Suspense, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { del, get, post, put } from '../../lib/api';
-import { addMonthKey, fmtDate, fmtMonth } from '../../lib/format';
+import { addMonthKey, daysBetween, fmtDate, fmtMonth } from '../../lib/format';
 import { parseMoney } from '../../lib/money';
 import type { Account, BudgetStatus, Category, FinanceSummary, Transaction } from '../../shared/types';
 import { useApp, useT } from '../../components/app-context';
 import { catLabel } from '../../lib/i18n/money';
 import { str } from '../../components/FormDialog';
-import { Bar, Columns, Empty, ErrorCard, Group, Loading, PageHeader, Row, Section, useLoad, useMoney } from '../../components/ui';
+import {
+  Bar, Columns, Empty, ErrorCard, Group, GroupHead, Loading, PageHeader, Row, Section, categoryLook, useLoad, useMoney,
+} from '../../components/ui';
 
 function MoneyOverview() {
-  const { today, openForm, toast, confirm } = useApp();
+  const { today, openForm, toast } = useApp();
   const t = useT();
   const m = useMoney();
   const params = useSearchParams();
@@ -63,15 +65,32 @@ function MoneyOverview() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [add, data]);
 
-  const changeCategory = (tx: Transaction): void => {
+  const editTransaction = (tx: Transaction): void => {
     if (!data) return;
     openForm({
-      title: tx.payee || catLabel(t, tx.category_id, tx.category) || t('money.transaction'),
-      intro: t('money.change_cat_intro', { date: fmtDate(tx.date), amount: m.money(tx.amount_minor) }),
-      fields: [{ name: 'category_id', label: t('money.category'), type: 'select', value: tx.category_id, options: catOptions(data.categories) }],
-      submitLabel: t('money.save'),
-      onSubmit: async (v) => { await put(`/api/transactions/${tx.id}`, { category_id: str(v.category_id) }); reload(); },
+      title: tx.payee || tx.note || catLabel(t, tx.category_id, tx.category) || t('money.transaction'),
+      intro: `${fmtDate(tx.date, { weekday: 'long', day: 'numeric', month: 'long' })} · ${m.money(tx.amount_minor)}${tx.account ? ` · ${tx.account}` : ''}`,
+      fields: [
+        { name: 'category_id', label: t('money.category'), type: 'select', value: tx.category_id, options: catOptions(data.categories),
+          hint: tx.payee ? t('money.payee_rule_hint') : undefined },
+        { name: 'payee', label: t('money.name'), value: tx.payee ?? '', max: 120 },
+        { name: 'note', label: t('money.note'), value: tx.note ?? '', max: 500 },
+      ],
+      onSubmit: async (v) => {
+        await put(`/api/transactions/${tx.id}`, { category_id: str(v.category_id), payee: str(v.payee) || null, note: str(v.note) || null });
+        reload();
+      },
+      danger: {
+        label: t('money.delete'),
+        confirm: t('money.delete_tx_confirm'),
+        run: async () => { await del(`/api/transactions/${tx.id}`); toast(t('common.deleted')); reload(); },
+      },
     });
+  };
+
+  const dayLabel = (date: string): string => {
+    const n = daysBetween(date, today);
+    return n === 0 ? t('common.today') : n === 1 ? t('common.yesterday') : fmtDate(date, { weekday: 'long', day: 'numeric', month: 'long' });
   };
 
   const setBalance = (a: Account): void => openForm({
@@ -86,6 +105,7 @@ function MoneyOverview() {
   if (!data) return <>{header}<Loading /></>;
   const { summary, transactions, budgets, accounts } = data;
 
+  const kindOf = new Map(data.categories.map((c) => [c.id, c.kind]));
   const byDay = new Map<string, Transaction[]>();
   for (const x of transactions) byDay.set(x.date, [...(byDay.get(x.date) ?? []), x]);
 
@@ -109,12 +129,17 @@ function MoneyOverview() {
         <div>
           <Section title={t('money.budgets')} action={<Link href="/money/budgets">{t('money.edit')}</Link>} />
           <Group>
-            {budgets.length ? budgets.map((b) => (
-              <div key={b.budget_id} className="cell"><div className="cell-body" style={{ display: 'block' }}>
-                <div className="row"><span>{catLabel(t, b.category_id, b.category)}</span><span className={b.status === 'over' ? 'bad' : ''}>{t('money.x_of_y', { spent: m.short(b.spent_minor), limit: m.short(b.available_minor) })}</span></div>
-                <Bar value={b.available_minor > 0 ? b.spent_minor / b.available_minor : 1} tone={b.status === 'over' ? 'bad' : b.status === 'near' ? 'warn' : 'good'} />
-              </div></div>
-            )) : <Empty>{t('money.no_budgets_pre')} <Link href="/money/budgets">{t('money.set_one')}</Link>.</Empty>}
+            {budgets.length ? budgets.map((b) => {
+              const look = categoryLook(b.category_id, 'expense');
+              return (
+                <Row key={b.budget_id} icon={look.icon} color={look.color} title={catLabel(t, b.category_id, b.category)}
+                  sub={t('money.x_of_y', { spent: m.short(b.spent_minor), limit: m.short(b.available_minor) })}
+                  value={b.status === 'over' ? t('money.amount_over', { amount: m.short(-b.remaining_minor) }) : t('money.amount_left', { amount: m.short(b.remaining_minor) })}
+                  valueClass={b.status === 'over' ? 'bad' : b.status === 'near' ? 'warn' : ''}>
+                  <Bar value={b.available_minor > 0 ? b.spent_minor / b.available_minor : 1} tone={b.status === 'over' ? 'bad' : b.status === 'near' ? 'warn' : 'good'} />
+                </Row>
+              );
+            }) : <Empty>{t('money.no_budgets_pre')} <Link href="/money/budgets">{t('money.set_one')}</Link>.</Empty>}
           </Group>
 
           <Section title={t('money.accounts')} />
@@ -137,22 +162,26 @@ function MoneyOverview() {
 
         <div>
           <Section title={t('money.transactions')} />
-          {transactions.length ? [...byDay.entries()].map(([date, list]) => (
-            <div key={date}>
-              <p className="group-foot">{fmtDate(date)}</p>
-              <Group>
-                {list.map((tx) => (
-                  <Row key={tx.id} icon="card" color="var(--gray)" title={tx.payee || catLabel(t, tx.category_id, tx.category)} sub={`${catLabel(t, tx.category_id, tx.category)}${tx.account ? ` · ${tx.account}` : ''}${tx.note ? ` · ${tx.note}` : ''}`}
-                    value={m.money(tx.amount_minor)} valueClass={tx.amount_minor > 0 ? 'good' : ''} onClick={() => changeCategory(tx)}>
-                    <button className="small secondary" aria-label={t('money.delete')} onClick={async (e) => {
-                      e.stopPropagation();
-                      if (await confirm(t('money.delete_tx_confirm'))) { await del(`/api/transactions/${tx.id}`); reload(); }
-                    }}>{t('money.delete')}</button>
-                  </Row>
-                ))}
-              </Group>
-            </div>
-          )) : <Group><Empty>{t('money.no_transactions')}</Empty></Group>}
+          {transactions.length ? [...byDay.entries()].map(([date, list]) => {
+            const spentThatDay = list.reduce((sum, tx) => sum + (tx.amount_minor < 0 && kindOf.get(tx.category_id) === 'expense' ? tx.amount_minor : 0), 0);
+            return (
+              <div key={date}>
+                <GroupHead title={dayLabel(date)} aside={spentThatDay ? m.money(spentThatDay) : undefined} />
+                <Group>
+                  {list.map((tx) => {
+                    const look = categoryLook(tx.category_id, kindOf.get(tx.category_id));
+                    const cat = catLabel(t, tx.category_id, tx.category);
+                    const named = !!(tx.payee || tx.note);
+                    const sub = [named ? cat : null, tx.account, tx.payee && tx.note ? tx.note : null].filter(Boolean).join(' · ');
+                    return (
+                      <Row key={tx.id} icon={look.icon} color={look.color} title={tx.payee || tx.note || cat || t('money.transaction')} sub={sub || undefined}
+                        value={m.money(tx.amount_minor)} valueClass={tx.amount_minor > 0 ? 'good' : ''} onClick={() => editTransaction(tx)} />
+                    );
+                  })}
+                </Group>
+              </div>
+            );
+          }) : <Group><Empty>{t('money.no_transactions')} <button className="ghost" onClick={() => addTransaction()}>{t('money.add_first')}</button></Empty></Group>}
         </div>
       </Columns>
     </>
