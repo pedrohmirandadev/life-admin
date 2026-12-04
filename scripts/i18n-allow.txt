@@ -1,0 +1,19 @@
+# Words that may appear as literal text in screens (brand names, product names, symbols).
+# One per line; '#' starts a comment. A literal is allowed when nothing with 2+ letters is left after removing these.
+TMDB
+JustWatch
+Nubank
+OFX
+CSV
+Face ID
+Siri
+iCloud
+PIX
+FGTS
+CDI
+Selic
+IPVA
+IPTU
+R$
+Life Admin
+Cloudflare

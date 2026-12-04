@@ -4,13 +4,12 @@ import type { ReactNode } from 'react';
 import { del, get, post, put } from '../../lib/api';
 import { fmtDate } from '../../lib/format';
 import type { AgendaItem, Reminder } from '../../shared/types';
-import { useApp } from '../../components/app-context';
+import { useApp, useT, type TFunction } from '../../components/app-context';
 import { str, type FormValues } from '../../components/FormDialog';
 import { AddRow, AgendaList, ErrorCard, Group, Icon, IconSq, Loading, PageHeader, Row, Section, useLoad } from '../../components/ui';
 
 const REPEATS = ['none', 'daily', 'weekly', 'monthly', 'yearly'] as const;
 type Repeat = typeof REPEATS[number];
-const REPEAT_LABEL: Record<Repeat, string> = { none: 'Never', daily: 'Every day', weekly: 'Every week', monthly: 'Every month', yearly: 'Every year' };
 
 /** The repeat choice a stored RRULE came from (the API builds them from these five). */
 function repeatOf(rrule: string | null): Repeat {
@@ -25,13 +24,14 @@ function alertDaysOf(r: Reminder): number {
   return Math.max(0, Math.round((r.all_day ? first + 540 : first) / 1440));
 }
 
-function whenText(r: Reminder): string {
+function whenText(r: Reminder, t: TFunction): string {
   const repeat = repeatOf(r.rrule);
-  return [fmtDate(r.date) + (r.time ? `, ${r.time}` : ''), repeat !== 'none' ? REPEAT_LABEL[repeat] : null].filter(Boolean).join(' · ');
+  return [fmtDate(r.date) + (r.time ? `, ${r.time}` : ''), repeat !== 'none' ? t(`reminders.repeat_${repeat}`) : null].filter(Boolean).join(' · ');
 }
 
 export default function RemindersPage() {
   const { openForm, toast, today } = useApp();
+  const t = useT();
   const { data, error, reload } = useLoad(async () => {
     const [{ reminders }, { items }] = await Promise.all([
       get<{ reminders: Reminder[] }>('/api/reminders'),
@@ -46,26 +46,26 @@ export default function RemindersPage() {
   });
 
   const openReminder = (r?: Reminder): void => openForm({
-    title: r ? 'Reminder' : 'New reminder',
+    title: r ? t('reminders.edit_title') : t('reminders.new'),
     fields: [
-      { name: 'title', label: 'What', required: true, max: 140, value: r?.title ?? '' },
-      { name: 'date', label: 'Date', type: 'date', value: r?.date ?? today, required: true },
-      { name: 'time', label: 'Time (optional)', type: 'time', value: r?.time ?? '' },
-      { name: 'repeat', label: 'Repeat', type: 'select', value: r ? repeatOf(r.rrule) : 'none', options: REPEATS.map((x) => ({ value: x, label: REPEAT_LABEL[x] })) },
-      { name: 'alert', label: 'Alert … days before', type: 'number', value: r ? alertDaysOf(r) : 0, min: 0, maxValue: 60 },
-      { name: 'notes', label: 'Notes', type: 'textarea', value: r?.notes ?? '' },
+      { name: 'title', label: t('reminders.field_what'), required: true, max: 140, value: r?.title ?? '' },
+      { name: 'date', label: t('reminders.field_date'), type: 'date', value: r?.date ?? today, required: true },
+      { name: 'time', label: t('reminders.field_time'), type: 'time', value: r?.time ?? '' },
+      { name: 'repeat', label: t('reminders.field_repeat'), type: 'select', value: r ? repeatOf(r.rrule) : 'none', options: REPEATS.map((x) => ({ value: x, label: t(`reminders.repeat_${x}`) })) },
+      { name: 'alert', label: t('reminders.field_alert'), type: 'number', value: r ? alertDaysOf(r) : 0, min: 0, maxValue: 60 },
+      { name: 'notes', label: t('reminders.field_notes'), type: 'textarea', value: r?.notes ?? '' },
     ],
     onSubmit: async (v) => {
       // A ticked-off reminder that is made repeating starts again; otherwise it would stay hidden in Done for good.
       if (r) await put(`/api/reminders/${r.id}`, { ...body(v), ...(r.status === 'done' && str(v.repeat) !== 'none' ? { done: false } : {}) });
       else await post('/api/reminders', body(v));
-      toast('Saved');
+      toast(t('common.saved'));
       reload();
     },
     danger: r ? {
-      label: 'Delete',
-      confirm: 'Delete this reminder?',
-      run: async () => { await del(`/api/reminders/${r.id}`); toast('Deleted'); reload(); },
+      label: t('common.delete'),
+      confirm: t('reminders.delete_confirm'),
+      run: async () => { await del(`/api/reminders/${r.id}`); toast(t('common.deleted')); reload(); },
     } : undefined,
   });
 
@@ -74,11 +74,11 @@ export default function RemindersPage() {
       await put(`/api/reminders/${r.id}`, { done });
       reload();
     } catch (e) {
-      toast(e instanceof Error ? e.message : 'Could not update the reminder', 'bad');
+      toast(e instanceof Error ? e.message : t('reminders.update_failed'), 'bad');
     }
   };
 
-  const header = <PageHeader title="Reminders" action={<button className="ghost" onClick={() => openReminder()}>Add</button>} />;
+  const header = <PageHeader title={t('reminders.title')} action={<button className="ghost" onClick={() => openReminder()}>{t('reminders.add_short')}</button>} />;
   if (error) return <>{header}<ErrorCard error={error} retry={reload} /></>;
   if (!data) return <>{header}<Loading /></>;
 
@@ -92,14 +92,14 @@ export default function RemindersPage() {
       ? <IconSq name="repeat" color="var(--orange)" />
       : (
         <button type="button" className={`tick ${r.status === 'done' ? 'on' : ''}`} aria-pressed={r.status === 'done'}
-          aria-label={r.status === 'done' ? `Mark “${r.title}” as not done` : `Mark “${r.title}” as done`}
+          aria-label={t(r.status === 'done' ? 'reminders.mark_not_done' : 'reminders.mark_done', { title: r.title })}
           onClick={() => void setDone(r, r.status !== 'done')}>
           <Icon name="check" />
         </button>
       );
     return (
       <Row key={r.id} lead={lead} title={<span className={r.status === 'done' ? 'muted' : ''}>{r.title}</span>}
-        sub={whenText(r)} onClick={() => openReminder(r)} />
+        sub={whenText(r, t)} onClick={() => openReminder(r)} />
     );
   };
 
@@ -108,10 +108,10 @@ export default function RemindersPage() {
       {header}
       <Group>
         {active.map(row)}
-        <AddRow label="New reminder" onClick={() => openReminder()} />
+        <AddRow label={t('reminders.new')} onClick={() => openReminder()} />
       </Group>
-      {done.length > 0 && <><Section title="Done" /><Group>{done.map(row)}</Group></>}
-      <Section title="Next 90 days" />
+      {done.length > 0 && <><Section title={t('reminders.done_section')} /><Group>{done.map(row)}</Group></>}
+      <Section title={t('reminders.next_90')} />
       <AgendaList items={data.items} limit={120} />
     </>
   );

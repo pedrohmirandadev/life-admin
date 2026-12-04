@@ -13,7 +13,7 @@ ownership**, and **mocks for every cross-module call**.
 
 | Folder | Owner |
 |---|---|
-| `CONTRACTS.md`, `CLAUDE.md`, `shared/types.ts`, `worker/core/**`, `worker/index.ts`, `components/AppShell.tsx`, `components/ui.tsx`, `app/globals.css`, `app/page.tsx`, `app/layout.tsx`, `app/more/**`, `app/settings/**`, `migrations/0001-0002`, `wrangler.toml`, `package.json`, `scripts/dev.ts`, `scripts/api-server.ts`, `scripts/shims.ts` | architect |
+| `CONTRACTS.md`, `CLAUDE.md`, `shared/types.ts`, `worker/core/**`, `worker/index.ts`, `components/AppShell.tsx`, `components/ui.tsx`, `app/globals.css`, `app/page.tsx`, `app/layout.tsx`, `app/more/**`, `app/settings/**`, `migrations/0001-0002`, `wrangler.toml`, `package.json`, `public/_headers`, `components/app-context.tsx`, `lib/api.ts`, `README.md`, `scripts/dev.ts`, `scripts/api-server.ts`, `scripts/shims.ts`, v4: `migrations/0010_v4.sql`, `shared/i18n.ts`, `lib/i18n/index.ts`, `lib/i18n/common.ts`, `lib/i18n/shell.ts`, `worker/i18n/common.ts` (and `worker/core/i18n.ts`), `lib/theme.ts`, `lib/format.ts`, `scripts/check-i18n.ts`, `scripts/i18n-allow.txt`, `tests/i18n.test.ts` | architect |
 | `worker/modules/finance.ts`, `worker/modules/finance-*.ts`, `app/money/**` (except `app/money/goal/**`), `migrations/0003_finance.sql` | finance-builder |
 | `worker/modules/goals.ts`, `worker/modules/house.ts`, `worker/integrations/bcb.ts`, `app/house/**`, `app/money/goal/**` (to be moved), `components/goal-form.tsx`, `migrations/0004_house.sql` | house-builder (finance-builder agent with the house brief) |
 | `worker/integrations/push.ts`, `app/notifications/**`, `public/sw.js`, `scripts/vapid-keys.ts`, `migrations/0005_push.sql` | reminders-builder (push) |
@@ -22,6 +22,11 @@ ownership**, and **mocks for every cross-module call**.
 | `worker/modules/reminders.ts`, `app/reminders/**` | reminders-builder |
 | `worker/modules/gifts.ts`, `app/gifts/**` | gifts-builder |
 | `worker/integrations/calendar.ts`, `app/calendar/**` | calendar-sync-builder |
+| `worker/modules/upkeep*.ts`, `app/upkeep/**`, `app/renewals/**`, `migrations/0007_upkeep.sql`, `tests/upkeep*.test.ts` | upkeep-builder (v3) |
+| `worker/modules/watchlist.ts`, `worker/integrations/tmdb.ts`, `app/watchlist/**`, `migrations/0008_watchlist.sql`, `tests/watchlist*.test.ts` | watchlist-builder (v3) |
+| `worker/integrations/cbor.ts`, `worker/integrations/webauthn.ts`, `worker/integrations/passkeys.ts`, `lib/passkey-client.ts`, `lib/vault-crypto.ts`, `worker/modules/vault.ts`, `app/vault/**`, `app/security/**`, `migrations/0009_passkeys.sql`, `tests/passkeys*.test.ts`, `tests/vault-crypto*.test.ts`, `tests/fixtures/webauthn.ts` | vault-builder (passkeys brief, v3) |
+| `worker/modules/review*.ts`, `app/review/**`, `lib/i18n/review.ts`, `worker/i18n/review.ts`, `tests/review*.test.ts` | review-builder (v4) |
+| v4 dictionaries — each builder owns its own pair and nothing else: upkeep `lib/i18n/upkeep.ts` + `worker/i18n/upkeep.ts`; gifts `lib/i18n/gifts.ts` + `worker/i18n/gifts.ts`; finance/house `lib/i18n/money.ts` + `worker/i18n/finance.ts`; vault/security `lib/i18n/vault.ts` + `worker/i18n/vault.ts`; watchlist `lib/i18n/watchlist.ts`; reminders/push `lib/i18n/reminders.ts` + `worker/i18n/reminders.ts`; calendar/shortcuts `lib/i18n/calendar.ts` + `worker/i18n/calendar.ts` | the module's builder (v4) |
 | `tests/<module>.test.ts` | the module's builder · `tests/api.test.ts` shared, coordinated by architect |
 
 A builder that needs something outside its folder writes a **contract change request**

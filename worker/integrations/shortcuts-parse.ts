@@ -86,6 +86,49 @@ export function parseExpenseText(text: string): ParsedExpense {
   return { amountMinor, accountId: card && !debit ? 'acc_card' : 'acc_main', payee: trimPunct(words.join(' ')).slice(0, 120) };
 }
 
+// ---- Apple Pay (Wallet automation) fields
+export type WalletAmount = { ok: true; minor: number } | { ok: false; reason: 'missing' | 'invalid' | 'zero' | 'foreign' };
+
+const FOREIGN_RE = /US\$|€|£|¥|(^|[^R])\$|\b(?!BRL\b)[A-Z]{3}\b/;
+
+/** The Wallet "amount": "R$ 1.234,56" (normal or no-break space), "R$45.90" or a JSON number. BRL only; integer minor units. */
+export function parseWalletAmount(input: unknown): WalletAmount {
+  let raw: string;
+  if (typeof input === 'number') {
+    if (!Number.isFinite(input)) return { ok: false, reason: 'invalid' };
+    if (input === 0) return { ok: false, reason: 'zero' };
+    raw = String(input); // never multiplied: parsed as text
+    // Negative, exponent form or 3+ decimals (1.234 would be read as thousands) are not a price.
+    if (input < 0 || !/^\d+(\.\d{1,2})?$/.test(raw)) return { ok: false, reason: 'invalid' };
+  } else if (typeof input === 'string') {
+    raw = input.trim();
+    if (!raw) return { ok: false, reason: 'missing' };
+  } else {
+    return { ok: false, reason: 'missing' };
+  }
+  if (FOREIGN_RE.test(raw)) return { ok: false, reason: 'foreign' };
+  let minor: number;
+  try { minor = parseAmountToken(raw.replace(/BRL/g, '')); } catch { return { ok: false, reason: 'invalid' }; }
+  return minor === 0 ? { ok: false, reason: 'zero' } : { ok: true, minor };
+}
+
+/** Which app account a Wallet card maps to: credit (default) → acc_card, debit → acc_main, anything else null. */
+export function walletAccount(input: unknown): 'acc_card' | 'acc_main' | null {
+  if (input === undefined || input === null) return 'acc_card';
+  if (typeof input !== 'string') return null;
+  const k = plain(input.trim()).trim();
+  if (k === '' || ['credito', 'credit', 'card', 'cartao'].includes(k)) return 'acc_card';
+  if (['debito', 'debit', 'main', 'conta'].includes(k)) return 'acc_main';
+  return null;
+}
+
+/** Free text from the Wallet (merchant, card): trimmed, whitespace collapsed, cut to `max`; empty → null. */
+export function cleanWalletText(input: unknown, max: number): string | null {
+  if (typeof input !== 'string') return null;
+  const s = Array.from(input.replace(/\s+/g, ' ').trim()).slice(0, max).join('').trim();
+  return s || null;
+}
+
 // ---- reminder dates
 const WEEKDAYS: Record<string, number> = {
   sunday: 0, domingo: 0, monday: 1, segunda: 1, 'segunda-feira': 1, tuesday: 2, terca: 2, 'terca-feira': 2,

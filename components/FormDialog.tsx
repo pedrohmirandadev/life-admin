@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useT } from './app-context';
 
 export type FieldType = 'text' | 'number' | 'date' | 'month' | 'time' | 'password' | 'select' | 'textarea' | 'checkbox' | 'file';
 
@@ -52,7 +53,8 @@ export function FormDialog({ spec, onClose }: { spec: FormSpec; onClose: () => v
     if (wasConfirming.current && !confirming) dangerRef.current?.focus();
     wasConfirming.current = confirming;
   }, [confirming]);
-  const set =(name: string, v: string | boolean | File | null): void => setValues((old) => ({ ...old, [name]: v }));
+  const t = useT();
+  const set = (name: string, v: string | boolean | File | null): void => setValues((old) => ({ ...old, [name]: v }));
 
   async function submit(e: FormEvent<HTMLFormElement>): Promise<void> {
     e.preventDefault();
@@ -63,7 +65,7 @@ export function FormDialog({ spec, onClose }: { spec: FormSpec; onClose: () => v
       await spec.onSubmit(trimmed);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Something went wrong');
+      setError(err instanceof Error ? err.message : t('common.error'));
     } finally {
       setBusy(false);
     }
@@ -77,7 +79,7 @@ export function FormDialog({ spec, onClose }: { spec: FormSpec; onClose: () => v
       await spec.danger.run();
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Something went wrong');
+      setError(err instanceof Error ? err.message : t('common.error'));
       setConfirming(false);
     } finally {
       setBusy(false);
@@ -128,14 +130,14 @@ export function FormDialog({ spec, onClose }: { spec: FormSpec; onClose: () => v
         <div className="confirm-strip" role="alertdialog" aria-label={spec.danger.confirm}>
           <p>{spec.danger.confirm}</p>
           <div className="actions">
-            <button type="button" className="destructive" disabled={busy} onClick={runDanger}>{busy ? 'Working…' : spec.danger.label}</button>
-            <button type="button" className="secondary" autoFocus disabled={busy} onClick={() => setConfirming(false)}>Cancel</button>
+            <button type="button" className="destructive" disabled={busy} onClick={runDanger}>{busy ? t('common.working') : spec.danger.label}</button>
+            <button type="button" className="secondary" autoFocus disabled={busy} onClick={() => setConfirming(false)}>{t('common.cancel')}</button>
           </div>
         </div>
       ) : (
         <div className="actions">
-          <button type="submit" disabled={busy}>{busy ? 'Saving…' : spec.submitLabel ?? 'Save'}</button>
-          <button type="button" className="secondary" onClick={onClose}>Cancel</button>
+          <button type="submit" disabled={busy}>{busy ? t('common.saving') : spec.submitLabel ?? t('common.save')}</button>
+          <button type="button" className="secondary" onClick={onClose}>{t('common.cancel')}</button>
           {spec.danger && (
             <button type="button" ref={dangerRef} className="danger push-right" disabled={busy} onClick={() => { setError(null); setConfirming(true); }}>{spec.danger.label}</button>
           )}

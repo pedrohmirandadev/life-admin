@@ -7,11 +7,11 @@ import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { formatMoney } from '../lib/money';
-import { daysBetween, fmtDate, fmtMonth } from '../lib/format';
+import { daysBetween, fmtDate, fmtMonth, whenFromNow } from '../lib/format';
 import { api, ApiError, post, put } from '../lib/api';
 import { parseMoney, toInputValue } from '../lib/money';
 import type { AgendaItem, Forecast, GoalWithPlan, ModuleName, Nudge, NudgeAction } from '../shared/types';
-import { useApp } from './app-context';
+import { useApp, useT } from './app-context';
 
 // ---------------------------------------------------------------- icons
 const ICONS = {
@@ -40,17 +40,19 @@ const ICONS = {
   person: <><circle cx="12" cy="8.5" r="3.5" /><path d="M5 20c.8-3.6 3.6-5.5 7-5.5s6.2 1.9 7 5.5" /></>,
   bolt: <path d="M13 3 5 13.5h6L10 21l8-10.5h-6z" />,
   income: <path d="M12 20V6M6.5 11.5 12 6l5.5 5.5M5 3.5h14" />,
+  wrench: <path d="M14.5 4.5a4.5 4.5 0 0 0-4.3 5.8L4.5 16a2 2 0 0 0 2.8 2.8l5.7-5.7a4.5 4.5 0 0 0 5.8-4.3l-2.6 2.6-2.6-.6-.6-2.6z" />,
+  heart: <path d="M12 19.5s-7.5-4.6-7.5-10A4.2 4.2 0 0 1 12 7a4.2 4.2 0 0 1 7.5 2.5c0 5.4-7.5 10-7.5 10z" />,
+  film: <><rect x="3.5" y="5" width="17" height="14" rx="2.5" /><path d="M3.5 9.5h17M3.5 14.5h17M8 5v14M16 5v14" /></>,
+  shield: <><path d="M12 3.5 5 6v5.5c0 4.4 3 7.6 7 9 4-1.4 7-4.6 7-9V6z" /><path d="M9 12l2.2 2.2L15.5 10" /></>,
   piggy: <><path d="M5 11.5a6 5 0 0 1 11.5-2H19v3l-1.8 1.2-.7 3.3h-2.5l-.5-1.5h-4l-.5 1.5H6.5L6 15.5a5 5 0 0 1-1-4z" /><path d="M9 7.5h4" /></>,
   cart: <><path d="M3 4.5h2.5l2.2 10.5h10.3l2-7.5H6.6" /><circle cx="9.5" cy="19" r="1.4" /><circle cx="16.5" cy="19" r="1.4" /></>,
   fork: <path d="M7 3.5v6a2.5 2.5 0 0 0 5 0v-6M9.5 3.5V21M16.5 21V3.5c-2 1-3 3.5-3 7h3" />,
   car: <><path d="M4.5 16.5V12l2-5h11l2 5v4.5zM4.5 16.5V19H7v-2.5M17 16.5V19h2.5v-2.5M4.5 12h15" /><circle cx="8" cy="14.3" r=".9" fill="currentColor" stroke="none" /><circle cx="16" cy="14.3" r=".9" fill="currentColor" stroke="none" /></>,
-  heart: <path d="M12 19.5S4 14.8 4 9.3A4 4 0 0 1 12 7.5a4 4 0 0 1 8 1.8c0 5.5-8 10.2-8 10.2z" />,
   book: <path d="M5 4.5h10.5a2 2 0 0 1 2 2V20H7a2 2 0 0 1-2-2zM5 18a2 2 0 0 1 2-2h10.5" />,
   bag: <><path d="M5 8h14l-1 12.5H6z" /><path d="M9 10V6.5a3 3 0 0 1 6 0V10" /></>,
   suitcase: <><rect x="4" y="7.5" width="16" height="12" rx="2" /><path d="M9 7.5v-2A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5v2M4 12.5h16" /></>,
   receipt: <path d="M6 3.5h12v17l-2-1.3-2 1.3-2-1.3-2 1.3-2-1.3-2 1.3zM9 8h6M9 11.5h6M9 15h4" />,
   tag: <><path d="M3.5 12.5v-8h8l9 9-8 8z" /><circle cx="8" cy="9" r="1.3" /></>,
-  shield: <path d="M12 3.5 5 6v5.5c0 4.5 3 7.7 7 9 4-1.3 7-4.5 7-9V6z" />,
 } as const;
 
 export type IconName = keyof typeof ICONS;
@@ -72,6 +74,7 @@ export const MODULE_ICON: Record<ModuleName, { icon: IconName; color: string }> 
   vault: { icon: 'vault', color: 'var(--indigo)' },
   reminders: { icon: 'bell', color: 'var(--orange)' },
   gifts: { icon: 'gift', color: 'var(--pink)' },
+  upkeep: { icon: 'wrench', color: 'var(--teal)' },
 };
 
 /** Icon and colour for a money category, so a transaction is recognisable at a glance. */
@@ -114,17 +117,16 @@ export function Avatar({ name, large = false }: { name: string; large?: boolean 
 // ---------------------------------------------------------------- page structure
 type Back = { href: string; label: string; phoneOnly?: boolean };
 
-/** Where "‹ Back" goes when a page doesn't say. Top-level pages reached from More only need it on the phone. */
-const PARENTS: [prefix: string, back: Back][] = [
-  ['/gifts/person', { href: '/gifts', label: 'Gifts' }],
-  ['/house/goal', { href: '/house', label: 'House' }],
-  ['/money/', { href: '/money', label: 'Money' }],
-  ['/gifts', { href: '/more', label: 'More', phoneOnly: true }],
-  ['/reminders', { href: '/more', label: 'More', phoneOnly: true }],
-  ['/calendar', { href: '/more', label: 'More', phoneOnly: true }],
-  ['/notifications', { href: '/more', label: 'More', phoneOnly: true }],
-  ['/shortcuts', { href: '/more', label: 'More', phoneOnly: true }],
-  ['/settings', { href: '/more', label: 'More', phoneOnly: true }],
+/**
+ * Where "‹ Back" goes when a page doesn't say (labels are i18n keys). Sections reached from More only need it on
+ * the phone: on wide screens the sidebar already lists them.
+ */
+const PARENTS: [prefix: string, back: { href: string; labelKey: string; phoneOnly?: boolean }][] = [
+  ['/gifts/person', { href: '/gifts', labelKey: 'shell.nav.gifts' }],
+  ['/house/goal', { href: '/house', labelKey: 'shell.nav.house' }],
+  ['/money/', { href: '/money', labelKey: 'shell.nav.money' }],
+  ...['/review', '/gifts', '/reminders', '/upkeep', '/renewals', '/watchlist', '/calendar', '/notifications', '/shortcuts', '/security', '/settings']
+    .map((p): [string, { href: string; labelKey: string; phoneOnly: boolean }] => [p, { href: '/more', labelKey: 'shell.nav.more', phoneOnly: true }]),
 ];
 
 /**
@@ -133,8 +135,10 @@ const PARENTS: [prefix: string, back: Back][] = [
  * `back: null` hides the automatic back link.
  */
 export function PageHeader({ title, subtitle, action, back }: { title: string; subtitle?: string; action?: ReactNode; back?: Back | null }) {
+  const t = useT();
   const path = (usePathname() ?? '/').replace(/(.)\/$/, '$1');
-  const link = back === undefined ? PARENTS.find(([p]) => path === p || path.startsWith(p.endsWith('/') ? p : `${p}/`))?.[1] ?? null : back;
+  const parent = PARENTS.find(([p]) => path === p || path.startsWith(p.endsWith('/') ? p : `${p}/`))?.[1];
+  const link: Back | null = back !== undefined ? back : parent ? { href: parent.href, label: t(parent.labelKey), phoneOnly: parent.phoneOnly } : null;
   const barRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const [scrolled, setScrolled] = useState(false);
@@ -248,11 +252,13 @@ export function Empty({ children }: { children: ReactNode }) {
 }
 
 export function ErrorCard({ error, retry }: { error: string; retry: () => void }) {
-  return <div className="card"><p className="error">{error}</p><div className="actions"><button className="secondary" onClick={retry}>Try again</button></div></div>;
+  const t = useT();
+  return <div className="card"><p className="error">{error}</p><div className="actions"><button className="secondary" onClick={retry}>{t('common.try_again')}</button></div></div>;
 }
 
 export function Loading() {
-  return <div className="loading" role="status" aria-label="Loading"><span className="spinner" /></div>;
+  const t = useT();
+  return <div className="loading" role="status" aria-label={t('common.loading')}><span className="spinner" /></div>;
 }
 
 // ---------------------------------------------------------------- small visuals
@@ -293,12 +299,13 @@ export function useLoad<T>(load: () => Promise<T>, deps: unknown[] = []): { data
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
+  const t = useT();
   const reload = useCallback(() => setTick((t) => t + 1), []);
   useEffect(() => {
     let alive = true;
     setError(null);
     load().then((d) => { if (alive) setData(d); }).catch((e: unknown) => {
-      if (alive && !(e instanceof ApiError && e.status === 401)) setError(e instanceof Error ? e.message : 'Something went wrong');
+      if (alive && !(e instanceof ApiError && e.status === 401)) setError(e instanceof Error ? e.message : t('common.error'));
     });
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -321,27 +328,18 @@ export function useMoney(): { money: (m: number | null | undefined) => string; s
 }
 
 // ---------------------------------------------------------------- agenda
-/** "Today", "Tomorrow", "In 5 days", "In 3 weeks". */
-export function whenFromNow(iso: string, today: string): string {
-  const n = daysBetween(today, iso);
-  if (n === 0) return 'Today';
-  if (n === 1) return 'Tomorrow';
-  if (n === -1) return 'Yesterday';
-  if (n < 0) return `${-n} days ago`;
-  if (n < 14) return `In ${n} days`;
-  if (n < 60) return `In ${Math.round(n / 7)} weeks`;
-  return `In ${Math.round(n / 30)} months`;
-}
+export { whenFromNow };
 
 /** Module colours that stay readable as small text on a white card (plain green/orange are too light). */
 const MODULE_TEXT: Record<ModuleName, string> = {
-  finance: 'var(--green-text)', vault: 'var(--indigo)', reminders: 'var(--orange-text)', gifts: 'var(--pink)',
+  finance: 'var(--green-text)', vault: 'var(--indigo)', reminders: 'var(--orange-text)', gifts: 'var(--pink)', upkeep: 'var(--teal-text)',
 };
 
 /** Upcoming items with a calendar-style date on the left; the weekday takes the module's colour. */
 export function AgendaList({ items, limit = 50 }: { items: AgendaItem[]; limit?: number }) {
   const { today } = useApp();
-  if (!items.length) return <Group><Empty>Nothing coming up. Enjoy it.</Empty></Group>;
+  const t = useT();
+  if (!items.length) return <Group><Empty>{t('common.nothing_coming')}</Empty></Group>;
   const shown = items.slice(0, limit);
   return (
     <Group>
@@ -371,9 +369,10 @@ export function AgendaList({ items, limit = 50 }: { items: AgendaItem[]; limit?:
  */
 export function ForecastChart({ forecast }: { forecast: Forecast }) {
   const m = useMoney();
+  const t = useT();
   const gradientId = useId();
   const days = forecast.days;
-  if (days.length < 2) return <Empty>Set your account balance to see the forecast.</Empty>;
+  if (days.length < 2) return <Empty>{t('common.forecast.empty')}</Empty>;
   const W = 600, H = 120, top = 26, bottom = H - 4;
   const vals = [forecast.start_balance_minor, ...days.map((d) => d.balance_minor)];
   const lo = Math.min(0, ...vals), hi = Math.max(0, ...vals);
@@ -391,7 +390,7 @@ export function ForecastChart({ forecast }: { forecast: Forecast }) {
   const below = ly < 35;
   return (
     <div className="fchart" style={{ ['--line-color' as string]: color }} role="img"
-      aria-label={`Lowest balance ${m.short(forecast.lowest.balance_minor)} on ${fmtDate(forecast.lowest.date)}`}>
+      aria-label={t('common.forecast.aria', { amount: m.short(forecast.lowest.balance_minor), date: fmtDate(forecast.lowest.date) })}>
       {/* The plot box is exactly the SVG's height, so the marker's % position matches the line. */}
       <div className="plot">
         <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-hidden="true">
@@ -412,7 +411,7 @@ export function ForecastChart({ forecast }: { forecast: Forecast }) {
           color: negative ? 'var(--red)' : 'var(--text)',
         }}>{m.short(forecast.lowest.balance_minor)}</span>
       </div>
-      <div className="axis"><span>Today</span><span>{fmtDate(forecast.to, { day: 'numeric', month: 'short' })}</span></div>
+      <div className="axis"><span>{t('common.today')}</span><span>{fmtDate(forecast.to, { day: 'numeric', month: 'short' })}</span></div>
     </div>
   );
 }
@@ -422,12 +421,15 @@ const NUDGE_ICON: Record<Nudge['kind'], IconName> = {
   subscription_suggest: 'repeat', price_increase: 'repeat', renewal_soon: 'calendar',
   budget_near: 'chart', budget_over: 'chart', low_balance: 'trend', stale_balance: 'money',
   fgts_update: 'house', goal_behind: 'piggy', other: 'sparkle',
+  upkeep_km_due: 'wrench', upkeep_odometer: 'wrench',
+  review_week: 'check', review_month: 'chart', review_year: 'sparkle',
 };
 const SEVERITY_COLOR: Record<Nudge['severity'], string> = { info: 'var(--blue)', warn: 'var(--orange)', bad: 'var(--red)' };
 
 /** Nudges with their action buttons. Actions call the API, then dismiss the nudge when they say so. */
 export function NudgeList({ nudges, onChanged }: { nudges: Nudge[]; onChanged: () => void }) {
   const { toast } = useApp();
+  const t = useT();
   const [busy, setBusy] = useState<string | null>(null);
   if (!nudges.length) return null;
   const dismiss = async (n: Nudge, snoozeDays?: number): Promise<void> => {
@@ -438,10 +440,10 @@ export function NudgeList({ nudges, onChanged }: { nudges: Nudge[]; onChanged: (
     try {
       await api(a.method, a.path, a.body ?? {});
       if (a.dismisses) await dismiss(n);
-      toast('Done');
+      toast(t('common.done'));
       onChanged();
     } catch (e) {
-      toast(e instanceof Error ? e.message : 'Could not do that', 'bad');
+      toast(e instanceof Error ? e.message : t('common.could_not_do'), 'bad');
     } finally {
       setBusy(null);
     }
@@ -465,7 +467,7 @@ export function NudgeList({ nudges, onChanged }: { nudges: Nudge[]; onChanged: (
                 </div>
               )}
             </div>
-            <button type="button" className="nudge-x" aria-label="Dismiss" title="Dismiss" disabled={busy === n.id}
+            <button type="button" className="nudge-x" aria-label={t('common.dismiss')} title={t('common.dismiss')} disabled={busy === n.id}
               onClick={async () => { await dismiss(n); onChanged(); }}>×</button>
           </div>
         </div>
@@ -478,16 +480,17 @@ export function NudgeList({ nudges, onChanged }: { nudges: Nudge[]; onChanged: (
 export function useLogDeposit(onDone: () => void): (goal: GoalWithPlan, month: string, current?: number | null) => void {
   const { openForm, toast } = useApp();
   const m = useMoney();
+  const t = useT();
   return (goal, month, current = null) => openForm({
-    title: `${fmtMonth(month, true)} deposit`,
-    intro: `Plan: ${m.money(goal.plan.plan_deposit_minor)}. Enter 0 if you skipped this month.`,
+    title: t('common.goal.deposit_title', { month: fmtMonth(month, true) }),
+    intro: t('common.goal.deposit_intro', { amount: m.money(goal.plan.plan_deposit_minor) }),
     fields: [{
-      name: 'amount', label: 'Amount saved', inputMode: 'decimal', required: true,
+      name: 'amount', label: t('common.goal.amount_saved'), inputMode: 'decimal', required: true,
       value: current !== null ? m.input(current) : '', placeholder: m.input(goal.plan.needed_per_month_from_now_minor),
     }],
     onSubmit: async (v) => {
       await put(`/api/goals/${goal.id}/contributions/${month}`, { amount_minor: parseMoney(v.amount) });
-      toast('Deposit saved');
+      toast(t('common.goal.deposit_saved'));
       onDone();
     },
   });
@@ -500,13 +503,14 @@ export function GoalCard({ goal: g, compact = false, onChanged, extraStat }: {
 }) {
   const { settings, today } = useApp();
   const m = useMoney();
+  const t = useT();
   const logDeposit = useLogDeposit(onChanged ?? (() => {}));
   const p = g.plan;
   const status = {
-    on_track: { text: 'On track', cls: 'good' },
-    behind: { text: `Behind by ${m.short(-p.gap_minor)}`, cls: 'warn' },
-    reached: { text: 'Goal reached', cls: 'good' },
-    not_started: { text: 'First deposit pending', cls: 'muted' },
+    on_track: { text: t('common.goal.on_track'), cls: 'good' },
+    behind: { text: t('common.goal.behind', { amount: m.short(-p.gap_minor) }), cls: 'warn' },
+    reached: { text: t('common.goal.reached'), cls: 'good' },
+    not_started: { text: t('common.goal.not_started'), cls: 'muted' },
   }[p.status];
   const income = settings.monthlyIncomeMinor;
   const share = income ? Math.round((p.needed_per_month_from_now_minor / income) * 100) : null;
@@ -519,29 +523,29 @@ export function GoalCard({ goal: g, compact = false, onChanged, extraStat }: {
         <div>
           <div className="hero-label">{g.name}</div>
           <div className="hero-amount">{m.short(p.balance_now_minor)}</div>
-          <div className="hero-sub">of {m.short(g.target_minor)} · {fmtMonth(g.target_month)}</div>
+          <div className="hero-sub">{t('common.goal.of_target', { target: m.short(g.target_minor), month: fmtMonth(g.target_month) })}</div>
           <div className={`hero-status ${status.cls}`}>{status.text}</div>
         </div>
       </div>
       {compact && (
         <div className="actions">
           {p.this_month && !p.this_month.logged && (
-            <button className="small" onClick={() => logDeposit(g, p.this_month!.month)}>Log {fmtMonth(p.this_month.month)} deposit</button>
+            <button className="small" onClick={() => logDeposit(g, p.this_month!.month)}>{t('common.goal.log_deposit', { month: fmtMonth(p.this_month.month) })}</button>
           )}
-          {beforeStart && <span className="muted small">First deposit: {fmtDate(firstDay, { day: 'numeric', month: 'short' })}</span>}
-          <Link className="btn secondary small" href={goalHref(g.id)}>See plan</Link>
+          {beforeStart && <span className="muted small">{t('common.goal.first_deposit', { date: fmtDate(firstDay, { day: 'numeric', month: 'short' }) })}</span>}
+          <Link className="btn secondary small" href={goalHref(g.id)}>{t('common.goal.see_plan')}</Link>
         </div>
       )}
       <div className="stats">
         <div>
-          <div className="label">Save per month</div>
+          <div className="label">{t('common.goal.per_month')}</div>
           <div className="value">{m.short(p.needed_per_month_from_now_minor)}</div>
-          {share !== null && <div className="label">{share}% of income</div>}
+          {share !== null && <div className="label">{t('common.goal.share', { percent: share })}</div>}
         </div>
         {extraStat
           ? <div><div className="label">{extraStat.label}</div><div className="value">{extraStat.value}</div></div>
-          : <div><div className="label">Deadline</div><div className="value">{fmtMonth(g.target_month)}</div></div>}
-        <div><div className="label">Deposits left</div><div className="value">{p.months_remaining}</div></div>
+          : <div><div className="label">{t('common.goal.deadline')}</div><div className="value">{fmtMonth(g.target_month)}</div></div>}
+        <div><div className="label">{t('common.goal.deposits_left')}</div><div className="value">{p.months_remaining}</div></div>
       </div>
     </div>
   );
@@ -550,21 +554,22 @@ export function GoalCard({ goal: g, compact = false, onChanged, extraStat }: {
 // ---------------------------------------------------------------- gifts quick capture
 export function useQuickGift(): (text: string, onDone?: () => void) => Promise<void> {
   const { toast, confirm } = useApp();
+  const t = useT();
   const run = async (text: string, onDone?: () => void, extra: Record<string, unknown> = {}): Promise<void> => {
     if (!text.trim()) return;
     try {
       const r = await post<{ warning: string | null }>('/api/gifts/ideas', { text, ...extra });
-      toast(r.warning || 'Idea saved', r.warning ? 'bad' : '');
+      toast(r.warning || t('common.gift.saved'), r.warning ? 'bad' : '');
       onDone?.();
     } catch (e) {
       if (e instanceof ApiError && e.status === 409 && e.data.needs_person) {
-        if (await confirm(`No one called “${String(e.data.name)}” yet. Add them?`, { confirmLabel: 'Add person', danger: false })) {
+        if (await confirm(t('common.gift.needs_person', { name: String(e.data.name) }), { confirmLabel: t('common.gift.add_person'), danger: false })) {
           return run(text, onDone, { create_person: true });
         }
       } else if (e instanceof ApiError && e.status === 409 && e.data.needs_choice) {
-        toast(`More than one ${String(e.data.name)} — add it from their page`, 'bad');
+        toast(t('common.gift.more_than_one', { name: String(e.data.name) }), 'bad');
       } else {
-        toast(e instanceof Error ? e.message : 'Could not save', 'bad');
+        toast(e instanceof Error ? e.message : t('common.could_not_save'), 'bad');
       }
     }
   };
@@ -573,11 +578,12 @@ export function useQuickGift(): (text: string, onDone?: () => void) => Promise<v
 
 export function QuickGift({ onSaved }: { onSaved?: () => void }) {
   const [text, setText] = useState('');
+  const t = useT();
   const save = useQuickGift();
   return (
     <form className="inline-form" onSubmit={(e) => { e.preventDefault(); void save(text, () => { setText(''); onSaved?.(); }); }}>
-      <input placeholder="Mãe: perfume" aria-label="Gift idea as Name: idea" autoComplete="off" maxLength={300} value={text} onChange={(e) => setText(e.target.value)} />
-      <button type="submit">Add</button>
+      <input placeholder={t('common.gift.placeholder')} aria-label={t('common.gift.aria')} autoComplete="off" maxLength={300} value={text} onChange={(e) => setText(e.target.value)} />
+      <button type="submit">{t('common.add')}</button>
     </form>
   );
 }

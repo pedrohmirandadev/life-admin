@@ -6,6 +6,7 @@ import { json, readJson, int, str, oneOf, badRequest, type Body } from '../core/
 import { all, first, run, nowIso } from '../core/db.ts';
 import { addMonthsToKey, isValidDate, isValidMonth, monthsBetweenInclusive, todayIn, diffDays } from '../core/dates.ts';
 import type { Router } from '../core/router.ts';
+import { tr } from '../core/i18n.ts';
 import type { NudgeProvider } from '../core/nudges.ts';
 import type { Env } from '../env.ts';
 import type { Goal, GoalPlan, GoalWithPlan, HousePlan, HouseScenario, HouseSimulation, LoanSummary, Nudge, RateInfo, Settings } from '../../shared/types.ts';
@@ -33,7 +34,11 @@ export interface SimInput {
   maxIncomeShare: number;
   minDownShare: number;
   amortization: 'sac' | 'price';
+  /** Language of the problem texts (default English). */
+  lang?: Pick<Settings, 'uiLanguage'>;
 }
+
+type Lang = Pick<Settings, 'uiLanguage'>;
 
 /** Monthly rate from an effective yearly one: (1+annual)^(1/12) - 1. */
 export function monthlyRate(annual: number): number {
@@ -69,12 +74,14 @@ export function simulateHouse(inp: SimInput): HouseSimulation {
 }
 
 /** 38 -> "38", 30.1 -> "30.1": never rounds a breach away. */
-function pct(n: number): string {
+function pct(n: number, lang: Lang): string {
   const r = Math.round(n * 10) / 10;
-  return Number.isInteger(r) ? String(r) : r.toFixed(1);
+  const s = Number.isInteger(r) ? String(r) : r.toFixed(1);
+  return lang.uiLanguage === 'pt-BR' ? s.replace('.', ',') : s;
 }
 
 function simulateCore(inp: SimInput): HouseSimulation {
+  const lang: Lang = inp.lang ?? { uiLanguage: 'en' };
   const price = Math.max(0, Math.round(inp.priceMinor));
   const n = inp.years * 12;
   const i = monthlyRate(inp.loanRateYear);
@@ -90,12 +97,12 @@ function simulateCore(inp: SimInput): HouseSimulation {
 
   const problems: string[] = [];
   if (price > 0) {
-    if (available < 0) problems.push('Your fund does not cover the closing costs (taxes and registry) of this price');
+    if (available < 0) problems.push(tr(lang, 'finance.problem_closing'));
     if (downShare + 1e-9 < inp.minDownShare) {
-      problems.push(`Down payment is ${pct(Math.floor(downShare * 1000 + 1e-6) / 10)}%; banks usually ask for at least ${pct(inp.minDownShare * 100)}%`);
+      problems.push(tr(lang, 'finance.problem_down', { share: pct(Math.floor(downShare * 1000 + 1e-6) / 10, lang), min: pct(inp.minDownShare * 100, lang) }));
     }
     if (incomeShare !== null && incomeShare > inp.maxIncomeShare + 1e-9) {
-      problems.push(`First installment is ${pct(Math.ceil(incomeShare * 1000 - 1e-6) / 10)}% of income; banks allow up to ${pct(inp.maxIncomeShare * 100)}%`);
+      problems.push(tr(lang, 'finance.problem_income', { share: pct(Math.ceil(incomeShare * 1000 - 1e-6) / 10, lang), max: pct(inp.maxIncomeShare * 100, lang) }));
     }
   }
 
@@ -248,9 +255,9 @@ function inputsFor(plan: HousePlan, goal: GoalWithPlan | null, month: string, pr
   };
 }
 
-function simulateFor(plan: HousePlan, goal: GoalWithPlan | null, today: string): HouseSimulation | null {
+function simulateFor(plan: HousePlan, goal: GoalWithPlan | null, today: string, lang: Lang): HouseSimulation | null {
   if (plan.price_minor === null || !plan.purchase_month) return null;
-  return simulateHouse(inputsFor(plan, goal, plan.purchase_month, plan.price_minor, today));
+  return simulateHouse({ ...inputsFor(plan, goal, plan.purchase_month, plan.price_minor, today), lang });
 }
 
 function scenariosFor(plan: HousePlan, goal: GoalWithPlan | null, today: string): HouseScenario[] {
@@ -274,7 +281,7 @@ function scenariosFor(plan: HousePlan, goal: GoalWithPlan | null, today: string)
 async function view(env: Env, settings: Settings, plan: HousePlan): Promise<{ plan: HousePlan; simulation: HouseSimulation | null; scenarios: HouseScenario[]; cdi: RateInfo | null }> {
   const today = todayIn(settings.timezone);
   const goal = await houseGoal(env, plan, settings);
-  return { plan, simulation: simulateFor(plan, goal, today), scenarios: scenariosFor(plan, goal, today), cdi: await getRate(env, 'cdi_annual') };
+  return { plan, simulation: simulateFor(plan, goal, today, settings), scenarios: scenariosFor(plan, goal, today), cdi: await getRate(env, 'cdi_annual') };
 }
 
 export function register(router: Router): void {
@@ -311,7 +318,7 @@ export function register(router: Router): void {
     const today = todayIn(settings.timezone);
     const plan = parsePlan(await readJson(request), await loadPlan(env), today);
     if (plan.price_minor === null || !plan.purchase_month) throw badRequest('price_minor and purchase_month are needed to simulate');
-    return json({ simulation: simulateFor(plan, await houseGoal(env, plan, settings), today) });
+    return json({ simulation: simulateFor(plan, await houseGoal(env, plan, settings), today, settings) });
   });
 }
 
@@ -332,10 +339,10 @@ export const nudgeProvider: NudgeProvider = {
       out.push({
         id: `house:fgts_update:${today.slice(0, 7)}`,
         module: 'house', kind: 'fgts_update', severity: 'info',
-        title: 'Update your FGTS balance',
-        body: `Your last FGTS balance is from ${plan.fgts_balance_date}. Check the FGTS app and update it in House for a sharper estimate.`,
+        title: tr(settings, 'finance.fgts_title'),
+        body: tr(settings, 'finance.fgts_body', { date: plan.fgts_balance_date }),
         push: false,
-        actions: [{ label: 'Balance is the same', method: 'PUT', path: '/api/house', body: { fgts_confirm: true }, dismisses: true, style: 'secondary' }],
+        actions: [{ label: tr(settings, 'finance.fgts_same'), method: 'PUT', path: '/api/house', body: { fgts_confirm: true }, dismisses: true, style: 'secondary' }],
       });
     }
 
@@ -344,8 +351,8 @@ export const nudgeProvider: NudgeProvider = {
       out.push({
         id: `house:goal_behind:${goal.id}:${today.slice(0, 7)}`,
         module: 'house', kind: 'goal_behind', severity: 'warn',
-        title: `${goal.name} is ${brl(-goal.plan.gap_minor, settings)} behind plan`,
-        body: `Save about ${brl(goal.plan.needed_per_month_from_now_minor, settings)} a month from now to still reach ${brl(goal.target_minor, settings)} by ${goal.target_month}. An estimate, not a guarantee.`,
+        title: tr(settings, 'finance.goal_behind_title', { name: goal.name, gap: brl(-goal.plan.gap_minor, settings) }),
+        body: tr(settings, 'finance.goal_behind_body', { need: brl(goal.plan.needed_per_month_from_now_minor, settings), target: brl(goal.target_minor, settings), month: goal.target_month }),
         push: false,
         actions: [],
       });

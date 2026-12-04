@@ -5,6 +5,7 @@ import { all, first, run, newId, nowIso } from '../core/db.ts';
 import { isValidMonth, monthsBetweenInclusive, addMonthsToKey, lastDayOfMonth, todayIn, daysInMonth } from '../core/dates.ts';
 import { requiredMonthlyDeposit, parseRate } from '../core/money.ts';
 import { monthlyOnDay } from '../core/recurrence.ts';
+import { tr } from '../core/i18n.ts';
 import { makeItem, nineAm, type TimedItemProvider } from '../core/timed-items.ts';
 import { getRate } from '../integrations/bcb.ts';
 import type { Router } from '../core/router.ts';
@@ -216,12 +217,12 @@ export const provider: TimedItemProvider = {
       const until = lastDayOfMonth(g.target_month);
       items.push(makeItem({
         module: 'finance', entityId: g.id, kind: 'goal_deposit',
-        title: `Save for ${g.name}`, date: firstDeposit, tz: settings.timezone,
+        title: tr(settings, 'finance.goal_save', { name: g.name }), date: firstDeposit, tz: settings.timezone,
         recurrence: monthlyOnDay(g.deposit_day, until), alertsMinutesBefore: [nineAm(0)], updatedAt: g.updated_at,
       }));
       items.push(makeItem({
         module: 'finance', entityId: g.id, kind: 'goal_checkin',
-        title: `Log this month's deposit: ${g.name}`, date: lastDayOfMonth(g.start_month), tz: settings.timezone,
+        title: tr(settings, 'finance.goal_checkin', { name: g.name }), date: lastDayOfMonth(g.start_month), tz: settings.timezone,
         recurrence: `FREQ=MONTHLY;BYMONTHDAY=-1;UNTIL=${until.replaceAll('-', '')}`, alertsMinutesBefore: [nineAm(0)], updatedAt: g.updated_at,
       }));
     }
@@ -247,7 +248,7 @@ export async function upcomingGoalDeposits(env: Env, settings: Settings, from: s
       const [y, m] = month.split('-').map(Number) as [number, number];
       const date = `${month}-${String(Math.min(goal.deposit_day, daysInMonth(y, m))).padStart(2, '0')}`;
       if (date < from || date > to) continue;
-      out.push({ date, label: `Save for ${goal.name}`, amount_minor: -plan.needed_per_month_from_now_minor, kind: 'goal_deposit', ref: goal.id });
+      out.push({ date, label: tr(settings, 'finance.goal_save', { name: goal.name }), amount_minor: -plan.needed_per_month_from_now_minor, kind: 'goal_deposit', ref: goal.id });
     }
   }
   return out;

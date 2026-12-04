@@ -4,6 +4,7 @@ import { addMonthsClamp, diffDays, todayIn, tzOffsetMinutes, isValidDate, months
 import { expand, monthlyOnDay, yearlyOn, parseRRule } from '../worker/core/recurrence.ts';
 import { requiredMonthlyDeposit, splitEven, parseRate } from '../worker/core/money.ts';
 import { expandItems, makeItem } from '../worker/core/timed-items.ts';
+import { createSessionCookie, sessionState, refreshSessionCookie, isAuthenticated } from '../worker/core/auth.ts';
 
 test('dates: month math clamps to month end', () => {
   assert.equal(addMonthsClamp('2027-01-31', 1), '2027-02-28');
@@ -75,4 +76,100 @@ test('timed items: expansion dedupes, sorts and keeps stable ids', () => {
   const out = expandItems([a, b, b], '2027-01-01', '2027-12-31');
   assert.deepEqual(out.map((x) => x.id), ['vault:d1:doc_expiry', 'gifts:o1:occasion:2027-03-14']);
   assert.equal(out[1].seriesId, 'gifts:o1:occasion');
+});
+
+// ---- idle-lock sessions (v3) ------------------------------------------------------
+const AUTH_ENV = { DB: {} as never, VAULT: {} as never, APP_PASSWORD: 'pw', SESSION_SECRET: 's'.repeat(40) };
+const AUTH_URL = new URL('https://life.example.workers.dev/api/goals');
+const withCookie = (setCookie: string): Request =>
+  new Request(AUTH_URL, { headers: { cookie: setCookie.split(';')[0]! } });
+const cookieParts = (setCookie: string): string[] => setCookie.split(';')[0]!.split('=')[1]!.split('.');
+
+async function signRaw(secret: string, data: string): Promise<string> {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(data)));
+  return btoa(String.fromCharCode(...sig)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+}
+
+test('idle boundaries', async () => {
+  const now = Date.parse('2026-12-01T12:00:00Z');
+  const state = async (createdAt: number, at = now): Promise<string> =>
+    sessionState(withCookie(await createSessionCookie(AUTH_ENV, AUTH_URL, createdAt)), AUTH_ENV, 5, at);
+  assert.equal(await state(now - 300_000), 'ok');
+  assert.equal(await state(now - 300_001), 'locked');
+  assert.equal(await state(now + 120_000), 'locked', 'lastActive in the future is locked');
+  assert.equal(await state(now - 31 * 86400000), 'none', 'past absExp');
+  assert.equal(await sessionState(new Request(AUTH_URL), AUTH_ENV, 5, now), 'none', 'no cookie');
+
+  // A genuine v1 cookie (old format) is locked, a forged one is nothing.
+  const exp = String(now + 86400000);
+  const v1 = `la_s=v1.${exp}.${await signRaw(AUTH_ENV.SESSION_SECRET, `v1.${exp}`)}`;
+  assert.equal(await sessionState(withCookie(v1), AUTH_ENV, 5, now), 'locked');
+  assert.equal(await sessionState(withCookie(`la_s=v1.${exp}.AAAA`), AUTH_ENV, 5, now), 'none');
+
+  // Tampered signature, or tampered lastActive under the old signature.
+  const good = (await createSessionCookie(AUTH_ENV, AUTH_URL, now)).split(';')[0]!;
+  assert.equal(await sessionState(withCookie(good.slice(0, -2) + 'AA'), AUTH_ENV, 5, now), 'none');
+  const [v, abs, , sig] = good.split('=')[1]!.split('.');
+  assert.equal(await sessionState(withCookie(`la_s=${v}.${abs}.${now + 1}.${sig}`), AUTH_ENV, 5, now), 'none');
+  assert.equal(await isAuthenticated(withCookie(good), AUTH_ENV, 5, now), true);
+  assert.equal(await isAuthenticated(withCookie(good), AUTH_ENV, 5, now + 300_001), false);
+});
+
+test('refresh keeps absExp', async () => {
+  const created = Date.parse('2026-12-01T12:00:00Z');
+  const first = await createSessionCookie(AUTH_ENV, AUTH_URL, created);
+  const [, absExp, lastActive] = cookieParts(first);
+  assert.equal(absExp, String(created + 30 * 86400000));
+  assert.equal(lastActive, String(created));
+  assert.equal(await refreshSessionCookie(withCookie(first), AUTH_ENV, AUTH_URL, 5, created + 29_999), null, 'refreshed < 30 s ago');
+
+  const now = created + 120_000;
+  const next = await refreshSessionCookie(withCookie(first), AUTH_ENV, AUTH_URL, 5, now);
+  assert.ok(next);
+  const [ver, abs2, last2] = cookieParts(next);
+  assert.equal(ver, 'v2');
+  assert.equal(abs2, absExp, 'absolute expiry never moves');
+  assert.equal(last2, String(now));
+  assert.match(next, /HttpOnly/);
+  assert.match(next, /SameSite=Strict/);
+  assert.match(next, /Secure/);
+  assert.equal(await sessionState(withCookie(next), AUTH_ENV, 5, now + 300_000), 'ok');
+  assert.equal(await refreshSessionCookie(withCookie(first.slice(0, 20)), AUTH_ENV, AUTH_URL, 5, now), null, 'invalid cookie is never refreshed');
+});
+
+test('short idle limits refresh often enough: limit 1 min, activity at 0 and 29 s, still ok at 61 s', async () => {
+  const t0 = Date.parse('2026-12-01T12:00:00Z');
+  const first = await createSessionCookie(AUTH_ENV, AUTH_URL, t0);
+  assert.equal(await sessionState(withCookie(first), AUTH_ENV, 1, t0 + 29_000), 'ok');
+  const at29 = await refreshSessionCookie(withCookie(first), AUTH_ENV, AUTH_URL, 1, t0 + 29_000);
+  assert.ok(at29, 'with a 1-minute limit the cookie refreshes after 6 s, not 30 s');
+  assert.equal(await sessionState(withCookie(at29), AUTH_ENV, 1, t0 + 61_000), 'ok');
+  assert.equal(await sessionState(withCookie(at29), AUTH_ENV, 1, t0 + 89_001), 'locked');
+  // Within limit/10 it still skips the rewrite; long limits keep the 30 s cap.
+  assert.equal(await refreshSessionCookie(withCookie(first), AUTH_ENV, AUTH_URL, 1, t0 + 5_999), null);
+  assert.equal(await refreshSessionCookie(withCookie(first), AUTH_ENV, AUTH_URL, 60, t0 + 29_999), null);
+  assert.ok(await refreshSessionCookie(withCookie(first), AUTH_ENV, AUTH_URL, 60, t0 + 30_000));
+});
+
+test('theme script tolerates storage errors', async () => {
+  const { THEME_SCRIPT, THEME_KEY } = await import('../lib/theme.ts');
+  const run = (storage: unknown): { dataset: Record<string, string> } => {
+    const documentElement = { dataset: {} as Record<string, string> };
+    new Function('localStorage', 'document', THEME_SCRIPT)(storage, { documentElement });
+    return documentElement;
+  };
+  // Private mode / blocked storage: no throw, no data-theme → the page follows the system theme.
+  const throwing = { getItem: () => { throw new Error('SecurityError'); } };
+  assert.doesNotThrow(() => run(throwing));
+  assert.equal(run(throwing).dataset.theme, undefined);
+  // Storage missing altogether (accessing it throws a ReferenceError-like failure).
+  assert.equal(run(undefined).dataset.theme, undefined);
+  // Stored choices.
+  const stored = (v: string | null) => ({ getItem: (k: string) => (k === THEME_KEY ? v : null) });
+  assert.equal(THEME_KEY, 'la:theme');
+  assert.equal(run(stored('dark')).dataset.theme, 'dark');
+  assert.equal(run(stored('light')).dataset.theme, 'light');
+  assert.equal(run(stored('system')).dataset.theme, undefined);
+  assert.equal(run(stored('<script>')).dataset.theme, undefined);
 });

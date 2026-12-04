@@ -3,56 +3,57 @@
 import { useState } from 'react';
 import { del, get, post } from '../../lib/api';
 import { fmtDate } from '../../lib/format';
-import { useApp } from '../../components/app-context';
+import { useApp, useT } from '../../components/app-context';
 import { ErrorCard, Loading, PageHeader, useLoad } from '../../components/ui';
 
 interface FeedLink { url: string; webcal: string }
 
 export default function CalendarPage() {
   const { toast, confirm } = useApp();
+  const t = useT();
   const [link, setLink] = useState<FeedLink | null>(null);
   const { data, error, reload } = useLoad(() => get<{ active: boolean; created_at: string | null }>('/api/calendar/status'));
 
-  if (error) return <><PageHeader title="Apple Calendar" /><ErrorCard error={error} retry={reload} /></>;
-  if (!data) return <><PageHeader title="Apple Calendar" /><Loading /></>;
+  if (error) return <><PageHeader title={t('calendar.title')} /><ErrorCard error={error} retry={reload} /></>;
+  if (!data) return <><PageHeader title={t('calendar.title')} /><Loading /></>;
 
   return (
     <>
-      <PageHeader title="Apple Calendar" />
+      <PageHeader title={t('calendar.title')} />
       <div className="card">
-        <h2>See everything in Calendar</h2>
-        <p className="small">Bills, subscriptions, savings deposits, document expiries, birthdays and your reminders appear in a “Life Admin” calendar on your iPhone, iPad and Mac.</p>
+        <h2>{t('calendar.intro_title')}</h2>
+        <p className="small">{t('calendar.intro')}</p>
         <ol className="steps small">
-          <li>Tap “Create link” below.</li>
-          <li>Tap “Subscribe on this iPhone” and confirm. (Or in the Calendar app: Calendars → Add Calendar → Add Subscription Calendar, and paste the link.)</li>
-          <li>Apple refreshes subscribed calendars on its own schedule, so changes can take a while to show.</li>
+          <li>{t('calendar.step1')}</li>
+          <li>{t('calendar.step2')}</li>
+          <li>{t('calendar.step3')}</li>
         </ol>
         <p className="muted small">
-          {data.active && data.created_at ? `A link is active (created ${fmtDate(data.created_at.slice(0, 10))}). Creating a new one turns the old one off.` : 'No link yet.'}
+          {data.active && data.created_at ? t('calendar.active', { date: fmtDate(data.created_at.slice(0, 10)) }) : t('calendar.no_link')}
         </p>
         <div className="actions">
-          <button onClick={async () => { setLink(await post<FeedLink>('/api/calendar/token')); reload(); }}>{data.active ? 'Replace link' : 'Create link'}</button>
+          <button onClick={async () => { setLink(await post<FeedLink>('/api/calendar/token')); reload(); }}>{data.active ? t('calendar.replace') : t('calendar.create')}</button>
           {data.active && (
             <button className="danger" onClick={async () => {
-              if (await confirm('Turn off the calendar link? Calendar will stop updating.', { confirmLabel: 'Turn off' })) {
+              if (await confirm(t('calendar.turn_off_confirm'), { confirmLabel: t('calendar.turn_off') })) {
                 await del('/api/calendar/token');
                 setLink(null);
                 reload();
               }
-            }}>Turn off</button>
+            }}>{t('calendar.turn_off')}</button>
           )}
         </div>
       </div>
       {link && (
         <div className="card">
-          <h2>Your private calendar link</h2>
-          <p className="small warn">Anyone with this link can see the calendar titles. Don’t share it. You can replace it any time.</p>
+          <h2>{t('calendar.link_title')}</h2>
+          <p className="small warn">{t('calendar.link_warn')}</p>
           <code className="link">{link.url}</code>
           <div className="actions">
-            <a className="btn" href={link.webcal}>Subscribe on this iPhone</a>
+            <a className="btn" href={link.webcal}>{t('calendar.subscribe')}</a>
             <button className="secondary" onClick={async () => {
-              try { await navigator.clipboard.writeText(link.url); toast('Copied'); } catch { toast('Copy it by hand', 'bad'); }
-            }}>Copy link</button>
+              try { await navigator.clipboard.writeText(link.url); toast(t('calendar.copied')); } catch { toast(t('calendar.copy_by_hand'), 'bad'); }
+            }}>{t('calendar.copy_link')}</button>
           </div>
         </div>
       )}

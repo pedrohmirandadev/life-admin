@@ -226,6 +226,12 @@ test('simulator: down payment never exceeds the price; no loan then', () => {
   assert.equal(s.ok, true);
 });
 
+test('simulator: problems follow the UI language (pt-BR uses decimal commas)', () => {
+  const s = simulateHouse({ ...baseSim, priceMinor: 100_000_000, fundMinor: 11_000_000, fgtsMinor: 4_000_000, closingRate: 0.05, lang: { uiLanguage: 'pt-BR' } });
+  assert.ok(s.problems.includes('A entrada é de 10%; os bancos costumam pedir pelo menos 20%'), s.problems.join('|'));
+  assert.ok(s.problems.some((p) => p.startsWith('A primeira parcela é ')), s.problems.join('|'));
+});
+
 test('simulator: problems in plain English', () => {
   const s = simulateHouse({ ...baseSim, priceMinor: 100_000_000, fundMinor: 11_000_000, fgtsMinor: 4_000_000, closingRate: 0.05 });
   // down = 15M - 5M = 10M -> 10%
@@ -350,7 +356,7 @@ test('house API: defaults, save plan, simulate, scenarios, validation', async ()
 
 test('house nudges: fgts_update after 35 days; goal_behind; ids are stable', async () => {
   const { nudgeProvider } = await import('../worker/modules/house.ts');
-  const settings = { currency: 'BRL', locale: 'pt-BR', timezone: 'America/Sao_Paulo', privacyMode: false };
+  const settings = { currency: 'BRL', locale: 'pt-BR', timezone: 'America/Sao_Paulo', privacyMode: false, lockAfterMinutes: 5, uiLanguage: 'en' as const, allowanceCushionMinor: 0, reviewHour: 18, showAllowanceOnHome: true };
   await env.DB.prepare("UPDATE house_plan SET fgts_balance_date = '2020-01-01' WHERE id = 'main'").run();
   const a = await nudgeProvider.listNudges(env, settings);
   const b = await nudgeProvider.listNudges(env, settings);
@@ -464,7 +470,7 @@ test('goal_behind: only for the house goal, stable id, not for a user following 
   const saved = env; env = { ...env, DB };
   try {
     const { nudgeProvider } = await import('../worker/modules/house.ts');
-    const settings = { currency: 'BRL', locale: 'pt-BR', timezone: 'America/Sao_Paulo', privacyMode: false };
+    const settings = { currency: 'BRL', locale: 'pt-BR', timezone: 'America/Sao_Paulo', privacyMode: false, lockAfterMinutes: 5, uiLanguage: 'en' as const, allowanceCushionMinor: 0, reviewHour: 18, showAllowanceOnHome: true };
     const month = new Intl.DateTimeFormat('en-CA', { timeZone: settings.timezone, year: 'numeric', month: '2-digit' }).format(new Date()).slice(0, 7);
     const mk = async (name: string, deposit: 'needed' | 0): Promise<string> => {
       const g = (await call('POST', '/api/goals', { name, target_minor: 10_000_000, start_minor: 0, start_month: month, target_month: addMonthsToKey(month, 11), monthly_return: '0.01' })).data.goal;
@@ -490,7 +496,7 @@ test('goal_behind: only for the house goal, stable id, not for a user following 
 
 test('fgts_update action only re-stamps the date (no stale balance sent)', async () => {
   const { nudgeProvider } = await import('../worker/modules/house.ts');
-  const settings = { currency: 'BRL', locale: 'pt-BR', timezone: 'America/Sao_Paulo', privacyMode: false };
+  const settings = { currency: 'BRL', locale: 'pt-BR', timezone: 'America/Sao_Paulo', privacyMode: false, lockAfterMinutes: 5, uiLanguage: 'en' as const, allowanceCushionMinor: 0, reviewHour: 18, showAllowanceOnHome: true };
   await env.DB.prepare("UPDATE house_plan SET fgts_balance_date = '2020-01-01' WHERE id = 'main'").run();
   const f = (await nudgeProvider.listNudges(env, settings)).find((n) => n.kind === 'fgts_update')!;
   assert.deepEqual(f.actions[0]!.body, { fgts_confirm: true });

@@ -27,6 +27,7 @@ const env: Env = {
   VAPID_PUBLIC_KEY: vars.VAPID_PUBLIC_KEY,
   VAPID_PRIVATE_KEY: vars.VAPID_PRIVATE_KEY,
   VAPID_SUBJECT: vars.VAPID_SUBJECT,
+  TMDB_API_KEY: vars.TMDB_API_KEY,
 };
 
 // Locally there is no Cron Trigger: run the hourly job (rates + notifications) on a timer.

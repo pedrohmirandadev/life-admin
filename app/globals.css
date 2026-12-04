@@ -24,6 +24,7 @@
   --indigo: #5856d6;
   --pink: #ff2d55;
   --teal: #30b0c7;
+  --teal-text: #0a7d8f;
   --mint: #00c7be;
   --cyan: #32ade6;
   --brown: #a2845e;
@@ -41,8 +42,10 @@
   color-scheme: light dark;
 }
 
+/* Dark tokens: the system dark mode (unless Settings → Appearance forces Light on this device), or forced Dark.
+   Keep the two blocks identical. data-theme is set before first paint by THEME_SCRIPT (lib/theme.ts). */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #000000;
     --card: #1c1c1e;
     --card-2: #2c2c2e;
@@ -65,12 +68,45 @@
     --indigo: #5e5ce6;
     --pink: #ff375f;
     --teal: #40c8e0;
+    --teal-text: #40c8e0;
     --mint: #63e6e2;
     --cyan: #64d2ff;
     --brown: #ac8e68;
     --shadow-pop: 0 10px 40px rgba(0, 0, 0, .6);
   }
 }
+
+:root[data-theme="dark"] {
+  --bg: #000000;
+  --card: #1c1c1e;
+  --card-2: #2c2c2e;
+  --fill: rgba(118, 118, 128, .24);
+  --text: #ffffff;
+  --muted: rgba(235, 235, 245, .6);
+  --faint: rgba(235, 235, 245, .3);
+  --line: rgba(84, 84, 88, .6);
+  --sidebar: #1c1c1e;
+  --bar: rgba(22, 22, 24, .92);
+
+  --blue: #0a84ff;
+  --green: #30d158;
+  --green-text: #30d158;
+  --red: #ff453a;
+  --orange: #ff9f0a;
+  --orange-text: #ff9f0a;
+  --yellow: #ffd60a;
+  --purple: #bf5af2;
+  --indigo: #5e5ce6;
+  --pink: #ff375f;
+  --teal: #40c8e0;
+  --teal-text: #40c8e0;
+  --mint: #63e6e2;
+  --cyan: #64d2ff;
+  --brown: #ac8e68;
+  --shadow-pop: 0 10px 40px rgba(0, 0, 0, .6);
+}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
 
 * { box-sizing: border-box; }
 html, body { margin: 0; }
@@ -89,6 +125,7 @@ a { color: var(--blue); }
 /* ---------- layout ---------- */
 main { --gutter: 16px; max-width: 680px; margin: 0 auto; padding: 0 var(--gutter) 16px; }
 main > .login, main > .loading:first-child { padding-top: env(safe-area-inset-top); }
+main > .card:first-child { margin-top: calc(16px + env(safe-area-inset-top)); }
 
 /* Navigation bar: holds the back link and the page's buttons. It turns into a blurred bar
    with a small centred title once the large title has scrolled away (like iOS). */
@@ -357,8 +394,8 @@ input[type="checkbox"].check:checked::after { transform: translateX(20px); }
 input[type="file"] { padding: 9px; }
 textarea { min-height: 80px; resize: vertical; }
 input:focus, select:focus, textarea:focus { outline: 2px solid var(--blue); outline-offset: 0; }
-label.field { display: block; margin: 12px 0; }
-label.field > span { display: block; font-size: 13px; color: var(--muted); margin: 0 0 5px 2px; }
+label.field, div.field { display: block; margin: 12px 0; }
+label.field > span, div.field > span { display: block; font-size: 13px; color: var(--muted); margin: 0 0 5px 2px; }
 label.field.row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 label.field.row > span { margin: 0; font-size: 16px; color: var(--text); }
 .hint { font-size: 12px; color: var(--muted); margin: 5px 2px 0; }
@@ -369,7 +406,8 @@ label.field.row > span { margin: 0; font-size: 16px; color: var(--text); }
 .seg { display: flex; background: var(--fill); border-radius: 9px; padding: 2px; gap: 2px; margin: 8px 0; }
 .seg button { flex: 1; background: transparent; color: var(--text); padding: 6px 8px; font-size: 13px; font-weight: 500; border-radius: 7px; }
 .seg button.on { background: var(--card); box-shadow: 0 1px 3px rgba(0, 0, 0, .12); font-weight: 600; }
-@media (prefers-color-scheme: dark) { .seg button.on { background: #636366; } }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .seg button.on { background: #636366; } }
+:root[data-theme="dark"] .seg button.on { background: #636366; }
 
 
 table.plan { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }

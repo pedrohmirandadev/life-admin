@@ -52,6 +52,36 @@ all linked to **Apple Calendar**.
 - Push: Web Push with VAPID keys (secrets), hourly Cron (`5 * * * *`), sent once per alert/nudge (`push_log`).
 - Siri: Shortcuts call `/api/siri/*` with a revocable bearer key (hash stored); keys never open the rest of the API.
 - No shared access: single user only.
+- v3 **Upkeep hubs**: one shared upkeep engine (`worker/modules/upkeep*.ts`, module `upkeep`) for home, car and health
+  under More ("Home & Car", "Health"). Items repeat every N months or N km (whichever first), or follow a fixed RRULE,
+  or happen once; "Done" logs date/cost/km/notes and moves the next due date. Health items belong to me or a `people`
+  row (shared with gifts; deleting a person cascades). Health TimedItems use generic titles unless `show_details`.
+  Upkeep costs are never written to finance (imports already record the spending).
+- v3 **Renewals** is a view, not a store: upkeep `renewal_due` + vault `doc_expiry`/`doc_renewal_start` from the
+  TimedItem aggregator (finance subscription renewals excluded).
+- v3 **Watchlist**: films/series via **TMDB** (posters, BR streaming providers). `TMDB_API_KEY` is a Worker secret
+  (`npx wrangler secret put TMDB_API_KEY`), proxied by the Worker, never sent to the browser or logged. Without it,
+  manual add by name still works. Weekly provider refresh in the hourly Cron. TMDB/JustWatch attribution on the page.
+- v3 **Face ID = passkeys** (WebAuthn, zero-dep verifier): passkey login beside the password; vault unlock via the
+  WebAuthn **PRF** extension wrapping the master key client-side (passphrase always works as recovery).
+- v3 **Idle app lock**: the session cookie (`v2.<absExp>.<lastActive>`) locks after `settings.lockAfterMinutes` idle
+  (1–60, **default 5**); locked API calls get `401 { locked: true }`; Face ID or the password reopens it. Absolute
+  session limit stays 30 days. Bearer (Siri), the calendar feed, push and Cron are not affected.
+- v4 **Weekly review + allowance** (module `review`, `worker/modules/review*.ts`, `app/review`): computed on demand, only
+  "reviewed" marks stored (`review_marks`). Allowance = monthly income − bills/subscriptions − yearly bills/12 − goal
+  deposits (as of the month start), spread per day over Monday–Sunday weeks (a week belongs to its Monday's month),
+  carry resets monthly; bill payments matched once (±12 days, ±25%) never count as spending. The 30-day forecast is a
+  warning only. Sunday push at `settings.reviewHour` (default 18), Month (1st) and Year (1 Jan) recaps; no amounts in pushes.
+- v4 **Pets** = `people.kind = 'pet'` (+ `species`), shared by gifts and the Health hub; pet treatments use
+  `health_kind = 'other'` (the CHECK is never rebuilt); pet items default to `show_details = 1`.
+- v4 **Português**: `settings.uiLanguage` (`'en' | 'pt-BR'`, default en), separate from `locale` (numbers/money). Client
+  words in `lib/i18n/<module>.ts` via `useT()`; server words (nudges, pushes, calendar titles) in `worker/i18n/<module>.ts`
+  via `tr(settings, key)`; dates follow the UI language. `scripts/check-i18n.ts` keeps literal English out of screens.
+  API error messages and Siri stay English (except `/api/siri/wallet` replies).
+- v4 **Appearance**: System / Light / Dark per device (`localStorage['la:theme']`, `lib/theme.ts`), applied before
+  first paint as `<html data-theme>`; dark CSS rules use both the guarded media query and `[data-theme="dark"]`.
+- v4.2 **Apple Pay** → Shortcuts 'Transação/Carteira' automation → `/api/siri/wallet` (structured; merchant verbatim;
+  one automation per card; dedupe 3 min; foreign currency skipped). No FinanceKit (native-only, not in Brazil).
 
 ## Code conventions
 - `shared/types.ts` = API types used by both Worker and app. Change it first when an API changes.
@@ -59,9 +89,23 @@ all linked to **Apple Calendar**.
   React files (`app/`, `components/`) import without extensions. Only erasable TS syntax (no enums/namespaces).
 - Money = integer minor units. Never render user data with `dangerouslySetInnerHTML`.
 - Pages are client components; anything using `useSearchParams` sits inside `<Suspense>` (static export rule).
+- v4 UI words: screens call `const t = useT()` and never hard-code text; keys live in the module's own
+  `lib/i18n/<module>.ts` (`en` + `pt`, keys prefixed `<module>.`); server text uses `tr(settings, key)` from
+  `worker/core/i18n.ts` with `worker/i18n/<module>.ts`. Check a screen with `node scripts/check-i18n.ts <paths>`.
 - `npm run check` (tsc + tests) must pass before a change is done.
 
 ## Status
 v1 (TypeScript + Next.js) built: goals, finance, bills, vault, reminders, gifts, calendar feed, PWA.
-v2 in progress (CONTRACTS.md "v2"): accounts + Nubank/OFX import, budgets, forecast, subscription nudges,
+v2 built (CONTRACTS.md "v2"): accounts + Nubank/OFX import, budgets, forecast, subscription nudges,
 house simulator + FGTS + CDI, push notifications, Siri/Shortcuts, iOS-style UI.
+v3 built (CONTRACTS.md "v3" + "v3.1", plan `docs/superpowers/plans/2026-11-30-upkeep-watchlist-faceid.md`): upkeep
+(Home & Car, Health with private calendar titles, Renewals view, Home "Due soon"), Watchlist (TMDB, `TMDB_API_KEY`
+secret), Face ID passkeys (login + PRF vault unlock), idle app lock. Still to verify on a real iPhone: Face ID
+login/unlock, vault PRF, push deep links.
+**v4 built** (CONTRACTS.md "v4" + "v4.1", plan `docs/superpowers/plans/2026-12-01-reviews-allowance-pets-i18n.md`): weekly
+review + allowance (Home card, Sunday push, Month/Year in review), pets in Gifts and the Health hub, Português UI (screens,
+pushes, calendar titles; `check-i18n` is part of `npm run check`), System/Light/Dark appearance per device. Still to verify
+on a real iPhone: Face ID login/unlock, vault PRF, push deep links (incl. review pushes → `/review`), no theme flash in the
+installed app, login screen in the last language used.
+**v4.2 built** (CONTRACTS.md "v4.2", plan `docs/superpowers/plans/2026-12-01-wallet-automation.md`): Apple Pay → Shortcuts
+'Transação/Carteira' automation → `/api/siri/wallet`. Still to verify on a real iPhone: the automation and iOS labels.

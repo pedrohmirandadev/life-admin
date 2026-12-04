@@ -7,7 +7,10 @@ import { all, first, run, changes, newId, nowIso } from '../core/db.ts';
 import { randomToken, sha256Hex } from '../core/auth.ts';
 import { todayIn, addDays } from '../core/dates.ts';
 import * as finance from '../modules/finance.ts';
-import { parseExpenseText, parseReminderText } from './shortcuts-parse.ts';
+import { parseExpenseText, parseReminderText, parseWalletAmount, walletAccount, cleanWalletText } from './shortcuts-parse.ts';
+import { categoryLabel } from '../modules/finance-insights.ts';
+import { allowanceFor, mondayOf } from '../modules/review-allowance.ts';
+import { tr } from '../core/i18n.ts';
 import type { Router, Ctx } from '../core/router.ts';
 import type { Env } from '../env.ts';
 import type { ApiToken, Forecast, GoalWithPlan, Settings, ShortcutReply, AgendaItem } from '../../shared/types.ts';
@@ -100,6 +103,78 @@ async function expense(ctx: Ctx): Promise<Response> {
         : ` You are ${speakMoney(-b.remaining_minor, settings)} over your ${catName} budget.`;
     }
   } catch { /* the expense is saved; the budget sentence is optional */ }
+  return reply(speech, true, data);
+}
+
+const WALLET_DEDUPE_SECONDS = 180;
+
+/** Apple Pay → Shortcuts "Transaction" automation: structured fields (amount, merchant, card, account). */
+async function wallet(ctx: Ctx): Promise<Response> {
+  const { env, settings } = ctx;
+  const say = (key: string): Response => reply(tr(settings, `calendar.wallet.${key}`), false);
+  let b: Record<string, unknown>;
+  try { b = await readJson(ctx.request, 10_000); } catch (e) {
+    if (e instanceof HttpError) return say('bad_request');
+    throw e;
+  }
+  const amt = parseWalletAmount(b.amount);
+  if (!amt.ok) return say(({ missing: 'missing_amount', invalid: 'invalid_amount', zero: 'zero_amount', foreign: 'foreign' } as const)[amt.reason]);
+  const accountId = walletAccount(b.account);
+  if (!accountId) return say('bad_account');
+  const acct = await first<{ id: string }>(env, 'SELECT id FROM accounts WHERE id = ? AND archived = 0', accountId);
+  if (!acct) return say('no_account');
+
+  const payee = cleanWalletText(b.merchant, 120);
+  const card = cleanWalletText(b.card, 60);
+  const minor = amt.minor;
+  const since = new Date(Date.now() - WALLET_DEDUPE_SECONDS * 1000).toISOString();
+  const today = todayIn(settings.timezone);
+  type Hit = { id: string; category_id: string };
+  // Retries that cross a slot boundary: same account/amount/payee within the window (date bound uses the (account_id, date) index).
+  let dup: Hit | null = await first<Hit>(env,
+    `SELECT id, category_id FROM transactions
+      WHERE account_id = ? AND date >= ? AND amount_minor = ? AND COALESCE(payee, '') = ? AND note LIKE 'Apple Pay%'
+        AND deleted_at IS NULL AND created_at >= ? ORDER BY created_at DESC LIMIT 1`,
+    accountId, addDays(today, -1), -minor, payee ?? '', since);
+
+  let id: string, categoryId: string;
+  if (dup) {
+    id = dup.id; categoryId = dup.category_id;
+  } else {
+    categoryId = await finance.guessCategory(env, payee ?? '', -minor);
+    // Overlapping firings: linked_ref is UNIQUE, so only one insert per (account, amount, payee, 180 s slot) wins.
+    const slot = Math.floor(Date.now() / (WALLET_DEDUPE_SECONDS * 1000));
+    const linkedRef = `applepay:${accountId}:${minor}:${await sha256Hex(payee ?? '')}:${slot}`;
+    try {
+      const tx = await finance.insertTransaction(env, settings, {
+        date: today, amountMinor: -minor, categoryId, payee, note: card ? `Apple Pay · ${card}` : 'Apple Pay', accountId, linkedRef,
+      });
+      id = tx.id;
+    } catch (e) {
+      const winner = await first<Hit>(env, 'SELECT id, category_id FROM transactions WHERE linked_ref = ?', linkedRef);
+      if (!winner) throw e;
+      dup = winner; id = winner.id; categoryId = winner.category_id;
+    }
+  }
+
+  // The row is saved: nothing below may fail the reply (a retry would only hit the dedupe window).
+  let catName = 'Other';
+  try { catName = (await first<{ name: string }>(env, 'SELECT name FROM categories WHERE id = ?', categoryId))?.name ?? 'Other'; } catch { /* fallback */ }
+  const category = categoryLabel(settings, categoryId, catName);
+  const vars = { amount: speakMoney(minor, settings), category };
+  const data: Record<string, unknown> = { transaction_id: id, amount_minor: -minor, category_id: categoryId, account_id: accountId, duplicate: !!dup };
+  // A duplicate never says "saved" (a genuine second identical purchase must not vanish silently) and has no allowance line.
+  if (dup) return reply(tr(settings, 'calendar.wallet.duplicate', vars), true, data);
+  let speech = tr(settings, 'calendar.wallet.saved', vars);
+  try {
+    const a = await allowanceFor(env, settings, mondayOf(todayIn(settings.timezone)));
+    if (a.status === 'ok' && a.left_minor !== null) {
+      data.left_minor = a.left_minor;
+      speech += ' ' + (a.left_minor >= 0
+        ? tr(settings, 'calendar.wallet.left', { amount: speakMoney(a.left_minor, settings) })
+        : tr(settings, 'calendar.wallet.over', { amount: speakMoney(-a.left_minor, settings) }));
+    }
+  } catch { /* the allowance sentence is optional */ }
   return reply(speech, true, data);
 }
 
@@ -241,6 +316,7 @@ export function register(router: Router): void {
   });
 
   router.post('/api/siri/expense', safe(expense));
+  router.post('/api/siri/wallet', safe(wallet));
   router.get('/api/siri/summary', safe(summary));
   router.post('/api/siri/reminder', safe(reminder));
   router.post('/api/siri/gift', safe(gift));

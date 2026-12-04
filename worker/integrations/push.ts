@@ -2,7 +2,8 @@
 // Never log endpoints, keys or payloads.
 
 import { json, readJson, str, notFound, HttpError, badRequest } from '../core/http.ts';
-import { all, first, run, newId, nowIso, changes } from '../core/db.ts';
+import { all, first, run, newId, nowIso, changes, getSettings } from '../core/db.ts';
+import { tr } from '../core/i18n.ts';
 import { addDays, diffDays, todayIn, tzOffsetMinutes } from '../core/dates.ts';
 import { collectItems, expandItems } from '../core/timed-items.ts';
 import { collectNudgesDetailed } from '../core/nudges.ts';
@@ -10,7 +11,7 @@ import type { Router } from '../core/router.ts';
 import type { NudgeProvider } from '../core/nudges.ts';
 import type { TimedItemProvider } from '../core/timed-items.ts';
 import type { Env } from '../env.ts';
-import type { AgendaItem, PushDevice, PushStatus, Settings } from '../../shared/types.ts';
+import type { AgendaItem, Nudge, PushDevice, PushStatus, Settings } from '../../shared/types.ts';
 
 export type FetchImpl = (url: string, init: RequestInit) => Promise<Response>;
 
@@ -230,9 +231,10 @@ export function register(router: Router): void {
 
   router.post('/api/push/test', async ({ env }) => {
     const cfg = vapidConfig(env);
-    if (!cfg) throw new HttpError(503, 'Push is not configured. Run "node scripts/vapid-keys.ts" and set VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY and VAPID_SUBJECT with "wrangler secret put".');
+    const settings = await getSettings(env);
+    if (!cfg) throw new HttpError(503, tr(settings, 'reminders.push_not_configured'));
     const sender = await createSender(cfg, (u, i) => fetch(u, i));
-    const r = await sendToAll(env, sender, { title: 'Notifications are on', body: 'You will get reminders here.', url: '/' });
+    const r = await sendToAll(env, sender, { title: tr(settings, 'reminders.push_test_title'), body: tr(settings, 'reminders.push_test_body'), url: '/' });
     return json({ sent: r.sent, failed: r.failed, devices: r.devices });
   });
 }
@@ -270,14 +272,34 @@ export function itemUrl(item: AgendaItem): string {
     case 'vault': return '/vault';
     case 'gifts': return '/gifts';
     case 'reminders': return '/reminders';
+    case 'upkeep': return `/upkeep/item?id=${encodeURIComponent(item.sourceRef.entityId)}`;
     default: return '/';
   }
 }
 
-function whenText(item: AgendaItem, today: string): string {
+const REVIEW_NUDGE = /^review:(week|month|year):(\d{4}-\d\d-\d\d|\d{4}-\d\d|\d{4})$/;
+
+/**
+ * Where tapping a nudge notification lands. Upkeep nudges are all about the car (km due, odometer); review nudges
+ * (`review:<period>:<key>`) open that period's review.
+ */
+export function nudgeUrl(n: Nudge): string {
+  if (n.module === 'upkeep') return '/upkeep?area=car';
+  if (n.module === 'review') {
+    const m = REVIEW_NUDGE.exec(n.id);
+    return m ? `/review?period=${m[1]}&key=${m[2]}` : '/review';
+  }
+  return '/';
+}
+
+function whenText(item: AgendaItem, today: string, settings: Settings): string {
   const diff = diffDays(today, item.date);
-  const day = diff === 0 ? 'Today' : diff === 1 ? 'Tomorrow' : diff > 1 ? `In ${diff} days` : diff === -1 ? 'Yesterday' : `${-diff} days ago`;
-  return item.time ? `${day} at ${item.time}` : day;
+  const day = diff === 0 ? tr(settings, 'reminders.when_today')
+    : diff === 1 ? tr(settings, 'reminders.when_tomorrow')
+    : diff > 1 ? tr(settings, 'reminders.when_in_days', { count: diff })
+    : diff === -1 ? tr(settings, 'reminders.when_yesterday')
+    : tr(settings, 'reminders.when_days_ago', { count: -diff });
+  return item.time ? tr(settings, 'reminders.when_at_time', { day, time: item.time }) : day;
 }
 
 const clip = (s: string, n: number): string => (s.length > n ? s.slice(0, n - 1) + '…' : s);
@@ -334,7 +356,7 @@ export async function dispatchNotifications(env: Env, settings: Settings, deps: 
         const at = start - offset * 60000;
         if (at <= nowMs - 24 * 3600000 || at > nowMs) continue;
         const key = `alert:${item.id}:${offset}`;
-        valid.set(key, { title: clip(priv(item.title) || 'Reminder', 120), body: whenText(item, today), url: itemUrl(item) });
+        valid.set(key, { title: clip(priv(item.title) || tr(settings, 'reminders.push_fallback_title'), 120), body: whenText(item, today, settings), url: itemUrl(item) });
         if (at > winStart) await enqueue(key, new Date(at), true);
       }
     }
@@ -346,7 +368,7 @@ export async function dispatchNotifications(env: Env, settings: Settings, deps: 
   for (const n of nudges) {
     if (!n.push) continue;
     const key = `nudge:${n.id}`;
-    valid.set(key, { title: clip(priv(n.title), 120), body: clip(n.body ? priv(n.body) : '', 200), url: '/' });
+    valid.set(key, { title: clip(priv(n.title), 120), body: clip(n.body ? priv(n.body) : '', 200), url: nudgeUrl(n) });
     await enqueue(key, now, false);
   }
 

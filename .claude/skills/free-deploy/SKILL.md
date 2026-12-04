@@ -14,7 +14,7 @@ description: Use when choosing where to host, deploying, or configuring the Life
 | Reminders / push | Worker **Cron Trigger** + Web Push (VAPID) | within Worker limits |
 | Apple Calendar | ICS feed served by the Worker (`/calendar/<token>.ics`) | within Worker limits |
 | Domain | `<name>.workers.dev` subdomain | free |
-| Code + CI | GitHub (private repo) + GitHub Actions deploy with `wrangler` | free tier |
+| Code + CI | GitHub (private repo) + GitHub Actions tests; Cloudflare Workers Builds deploys on push to `main` | free tier |
 
 A single person's usage sits far under all of these. Still: add a usage check that warns
 at 70% of any daily limit.

@@ -11,11 +11,12 @@
     "preview": "next build && SERVE_STATIC=1 node scripts/api-server.ts",
     "typecheck": "tsc --noEmit",
     "test": "node --test --test-reporter=spec tests/*.test.ts",
-    "check": "npm run typecheck && npm test",
+    "check": "tsc --noEmit && node scripts/check-i18n.ts app components && node --test --test-reporter=spec tests/*.test.ts",
     "cf:dev": "next build && wrangler dev",
     "db:migrate:local": "wrangler d1 migrations apply life-admin --local",
     "db:migrate": "wrangler d1 migrations apply life-admin --remote",
-    "deploy": "next build && wrangler d1 migrations apply life-admin --remote && wrangler deploy"
+    "deploy": "next build && wrangler d1 migrations apply life-admin --remote && wrangler deploy",
+    "check:i18n": "node scripts/check-i18n.ts app components"
   },
   "engines": {
     "node": ">=22.18"
