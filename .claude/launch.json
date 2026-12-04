@@ -1,6 +1,16 @@
 {
   "version": "0.0.1",
   "configurations": [
-    { "name": "life-admin-dev", "runtimeExecutable": "npm", "runtimeArgs": ["run", "dev"], "port": 3100 }
+    { "name": "life-admin-dev", "runtimeExecutable": "npm", "runtimeArgs": ["run", "dev"], "port": 3100 },
+    {
+      "name": "life-admin-demo",
+      "runtimeExecutable": "env",
+      "runtimeArgs": [
+        "PORT=3200", "API_PORT=8799", "API_ORIGIN=http://localhost:8799", "LOCAL_DATA_DIR=.local/demo",
+        "APP_PASSWORD=demo-only-password", "SESSION_SECRET=3881d0bab5b862dbf4089e37343ca70cda5e1a3aa0cda7a6",
+        "npm", "run", "dev"
+      ],
+      "port": 3200
+    }
   ]
 }

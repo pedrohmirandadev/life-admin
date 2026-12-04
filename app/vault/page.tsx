@@ -7,7 +7,21 @@ import * as vc from '../../lib/vault-crypto';
 import type { DocTypeKey, PersonWithNext, VaultDoc, VaultMeta, VaultSetup } from '../../shared/types';
 import { useApp } from '../../components/app-context';
 import { str, type Field } from '../../components/FormDialog';
-import { Empty, ErrorCard, Loading, PageHeader, useLoad } from '../../components/ui';
+import { AddRow, Chip, Empty, ErrorCard, Group, Loading, PageHeader, Row, useLoad, type IconName } from '../../components/ui';
+
+/** Icon and colour per document type in the list. */
+const DOC_LOOK: Record<DocTypeKey, { icon: IconName; color: string }> = {
+  passport: { icon: 'person', color: 'var(--blue)' },
+  national_id: { icon: 'person', color: 'var(--indigo)' },
+  drivers_licence: { icon: 'car', color: 'var(--blue)' },
+  visa: { icon: 'suitcase', color: 'var(--teal)' },
+  insurance: { icon: 'shield', color: 'var(--green)' },
+  vehicle: { icon: 'car', color: 'var(--orange)' },
+  warranty: { icon: 'check', color: 'var(--mint)' },
+  contract: { icon: 'doc', color: 'var(--brown)' },
+  receipt: { icon: 'receipt', color: 'var(--gray)' },
+  other: { icon: 'doc', color: 'var(--gray)' },
+};
 
 const MAX_FILE = 25 * 1024 * 1024;
 
@@ -179,34 +193,27 @@ export default function VaultPage() {
   return (
     <>
       {header}
-      <div className="card">
-        {docs.length ? (
-          <ul className="list">
-            {docs.map((item) => {
-              const { doc: d, meta: m } = item;
-              const type = setup.types[d.type] ?? setup.types.other;
-              let badge = null;
-              if (d.expiry_date) {
-                const days = daysBetween(today, d.expiry_date);
-                const lead = d.lead_days ?? type.leadDays;
-                badge = days < 0 ? <span className="chip warn">Expired</span>
-                  : days <= lead ? <span className="chip warn">Expires in {days} d</span>
-                    : <span className="chip muted">Until {fmtDate(d.expiry_date, { month: 'short', year: 'numeric' })}</span>;
-              }
-              return (
-                <li key={d.id} className="row tap" onClick={() => openDoc(item)}>
-                  <div>
-                    <div className="title">{m.title || type.label}</div>
-                    <div className="sub">{[type.label, d.owner_name].filter(Boolean).join(' · ')}</div>
-                  </div>
-                  {badge}
-                </li>
-              );
-            })}
-          </ul>
-        ) : <Empty>Add your passport, ID, insurance, warranties… You’ll be reminded before they expire.</Empty>}
-        <button className="full" onClick={addDoc}>Add document</button>
-      </div>
+      <Group>
+        {docs.length === 0 && <Empty>Add your passport, ID, insurance, warranties… You’ll be reminded before they expire.</Empty>}
+        {docs.map((item) => {
+          const { doc: d, meta: m } = item;
+          const type = setup.types[d.type] ?? setup.types.other;
+          const look = DOC_LOOK[d.type] ?? DOC_LOOK.other;
+          let badge = null;
+          if (d.expiry_date) {
+            const days = daysBetween(today, d.expiry_date);
+            const lead = d.lead_days ?? type.leadDays;
+            badge = days < 0 ? <Chip tone="bad">Expired</Chip>
+              : days <= lead ? <Chip tone="warn">Expires in {days} d</Chip>
+                : <span className="small">Until {fmtDate(d.expiry_date, { month: 'short', year: 'numeric' })}</span>;
+          }
+          return (
+            <Row key={d.id} icon={look.icon} color={look.color} title={m.title || type.label}
+              sub={[type.label, d.owner_name].filter(Boolean).join(' · ')} value={badge ?? undefined} onClick={() => openDoc(item)} />
+          );
+        })}
+        <AddRow label="Add document" onClick={addDoc} />
+      </Group>
       <p className="muted small center">Encrypted on this device · AES-256-GCM</p>
     </>
   );

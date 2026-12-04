@@ -1,14 +1,16 @@
 'use client';
 
-import Link from 'next/link';
 import { get, post } from '../../lib/api';
+import { fmtDate } from '../../lib/format';
 import type { PersonWithNext } from '../../shared/types';
 import { useApp } from '../../components/app-context';
 import { str } from '../../components/FormDialog';
-import { Empty, ErrorCard, Loading, PageHeader, QuickGift, useLoad } from '../../components/ui';
+import {
+  AddRow, Avatar, Chip, Empty, ErrorCard, Group, Loading, PageHeader, QuickGift, Row, Section, useLoad, whenFromNow,
+} from '../../components/ui';
 
 export default function GiftsPage() {
-  const { openForm, toast } = useApp();
+  const { openForm, toast, today } = useApp();
   const { data, error, reload } = useLoad(async () => (await get<{ people: PersonWithNext[] }>('/api/people')).people);
 
   const addPerson = (): void => openForm({
@@ -29,36 +31,32 @@ export default function GiftsPage() {
     },
   });
 
-  const header = <PageHeader title="Gifts" action={<button className="ghost" onClick={addPerson}>+ Person</button>} />;
+  const header = <PageHeader title="Gifts" action={<button className="ghost" onClick={addPerson}>Add person</button>} />;
   if (error) return <>{header}<ErrorCard error={error} retry={reload} /></>;
   if (!data) return <>{header}<Loading /></>;
+
+  const occasionName = (p: PersonWithNext): string =>
+    !p.next ? '' : p.next.type === 'birthday' ? 'Birthday' : p.next.label || p.next.type[0]!.toUpperCase() + p.next.type.slice(1);
 
   return (
     <>
       {header}
-      <div className="card"><h2>Quick idea</h2><QuickGift onSaved={reload} /></div>
       <div className="card">
-        {data.length ? (
-          <ul className="list">
-            {data.map((p) => (
-              <li key={p.id}>
-                <Link className="item row" href={`/gifts/person?id=${encodeURIComponent(p.id)}`}>
-                  <div>
-                    <div className="title">{p.name}</div>
-                    <div className="sub">
-                      {p.next
-                        ? `${p.next.type === 'birthday' ? 'Birthday' : p.next.label || p.next.type} ${p.next.days_until === 0 ? 'today' : `in ${p.next.days_until} days`}`
-                        : 'No dates yet'}
-                    </div>
-                  </div>
-                  <span className="chip muted">{p.ideas_count} idea{p.ideas_count === 1 ? '' : 's'}</span>
-                </Link>
-              </li>
-            ))}
-          </ul>
-        ) : <Empty>Add the people you buy gifts for and their birthdays.</Empty>}
-        <button className="secondary full" onClick={addPerson}>Add person</button>
+        <p className="muted small" style={{ margin: '0 0 10px' }}>Write “Name: idea” and it’s saved to that person.</p>
+        <QuickGift onSaved={reload} />
       </div>
+      <Section title="People" />
+      <Group>
+        {data.length === 0 && <Empty>Add the people you buy gifts for, with their birthdays.</Empty>}
+        {data.map((p) => (
+          <Row key={p.id} lead={<Avatar name={p.name} />} href={`/gifts/person?id=${encodeURIComponent(p.id)}`} title={p.name}
+            sub={!p.next?.next_date ? 'No dates yet'
+              : (p.next.days_until ?? 0) < 14 ? `${occasionName(p)} ${whenFromNow(p.next.next_date, today).toLowerCase()}`
+                : `${occasionName(p)} on ${fmtDate(p.next.next_date, { day: 'numeric', month: 'long' })}`}
+            value={p.ideas_count ? <Chip tone="muted">{p.ideas_count} idea{p.ideas_count === 1 ? '' : 's'}</Chip> : undefined} />
+        ))}
+        <AddRow label="Add person" onClick={addPerson} />
+      </Group>
     </>
   );
 }

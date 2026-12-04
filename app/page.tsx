@@ -63,13 +63,12 @@ export default function HomePage() {
           <Section title="This month" action={<Link href="/money">Money</Link>} />
           <Group>
             <Row icon="money" color="var(--blue)" href="/money" title="Spent"
-              sub={budgetTotal > 0 ? `Budget ${m.short(budgetTotal)}` : 'No budget set'}
-              value={spent === null ? '—' : m.short(spent)} />
-            {budgetTotal > 0 && spent !== null && (
-              <div className="cell"><div className="cell-body" style={{ display: 'block' }}>
+              sub={budgetTotal > 0 ? `of ${m.short(budgetTotal)} budget` : 'No budget set'}
+              value={spent === null ? '—' : m.short(spent)}>
+              {budgetTotal > 0 && spent !== null && (
                 <Bar value={spent / budgetTotal} tone={spent > budgetTotal ? 'bad' : spent > budgetTotal * 0.85 ? 'warn' : 'good'} />
-              </div></div>
-            )}
+              )}
+            </Row>
             {watch.map((b) => (
               <Row key={b.budget_id} icon="chart" color={b.status === 'over' ? 'var(--red)' : 'var(--orange)'} href="/money"
                 title={b.category} sub={`${m.short(b.spent_minor)} of ${m.short(b.available_minor)}`}

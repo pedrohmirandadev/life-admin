@@ -147,9 +147,9 @@ function CdiLine({ goal, cdi, onRefreshed }: { goal: GoalWithPlan; cdi: RateInfo
     text = `Fixed estimate of ${monthly}% a month — not a guarantee`;
   }
   return (
-    <p className="muted small">
+    <p className="group-foot">
       {text}{' '}
-      <button className="ghost small" onClick={async () => {
+      <button className="ghost" onClick={async () => {
         try { await post('/api/rates/refresh', {}); onRefreshed(); } catch (e) { toast(e instanceof Error ? e.message : 'Could not refresh', 'bad'); }
       }}>Refresh</button>
     </p>

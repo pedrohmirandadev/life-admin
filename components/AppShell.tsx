@@ -8,7 +8,7 @@ import { todayIn } from '../lib/format';
 import type { Settings } from '../shared/types';
 import { AppContext, type AppApi, type ConfirmOptions } from './app-context';
 import { FormDialog, type FormSpec } from './FormDialog';
-import { Icon, type IconName } from './ui';
+import { Icon, Loading, type IconName } from './ui';
 
 const VAULT_LOCK_MS = 2 * 60 * 1000;
 
@@ -185,7 +185,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   }, [settings, vaultKey, closeDialog, setVaultKey]);
 
   let body: ReactNode;
-  if (auth === 'loading') body = <p className="muted center pad">Loading…</p>;
+  if (auth === 'loading') body = <Loading />;
   else if (auth === 'error') body = <div className="card"><p className="error">{fatal}</p><button onClick={() => void boot()}>Try again</button></div>;
   else if (auth === 'out') body = <Login onDone={() => { setAuth('loading'); void boot(); }} />;
   else body = api ? children : null;

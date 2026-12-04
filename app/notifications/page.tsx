@@ -33,7 +33,7 @@ export default function NotificationsPage() {
   const [busy, setBusy] = useState(false);
   useEffect(() => setEnv(detect()), []);
 
-  const header = <PageHeader title="Notifications" subtitle="Alerts on this device" back={{ href: '/more', label: 'More' }} />;
+  const header = <PageHeader title="Notifications" subtitle="Alerts on this device" />;
   if (error) return <>{header}<ErrorCard error={error} retry={reload} /></>;
   if (!data || !env) return <>{header}<Loading /></>;
 

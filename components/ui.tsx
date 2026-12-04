@@ -3,10 +3,11 @@
 // Shared UI in the "native iPhone" style: large titles, grouped lists with coloured icon squares,
 // rings, bars and charts. Builders compose pages from these instead of writing new CSS.
 
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
+import { usePathname } from 'next/navigation';
 import { formatMoney } from '../lib/money';
-import { fmtDate, fmtMonth, relDay } from '../lib/format';
+import { daysBetween, fmtDate, fmtMonth } from '../lib/format';
 import { api, ApiError, post, put } from '../lib/api';
 import { parseMoney, toInputValue } from '../lib/money';
 import type { AgendaItem, Forecast, GoalWithPlan, ModuleName, Nudge, NudgeAction } from '../shared/types';
@@ -40,6 +41,16 @@ const ICONS = {
   bolt: <path d="M13 3 5 13.5h6L10 21l8-10.5h-6z" />,
   income: <path d="M12 20V6M6.5 11.5 12 6l5.5 5.5M5 3.5h14" />,
   piggy: <><path d="M5 11.5a6 5 0 0 1 11.5-2H19v3l-1.8 1.2-.7 3.3h-2.5l-.5-1.5h-4l-.5 1.5H6.5L6 15.5a5 5 0 0 1-1-4z" /><path d="M9 7.5h4" /></>,
+  cart: <><path d="M3 4.5h2.5l2.2 10.5h10.3l2-7.5H6.6" /><circle cx="9.5" cy="19" r="1.4" /><circle cx="16.5" cy="19" r="1.4" /></>,
+  fork: <path d="M7 3.5v6a2.5 2.5 0 0 0 5 0v-6M9.5 3.5V21M16.5 21V3.5c-2 1-3 3.5-3 7h3" />,
+  car: <><path d="M4.5 16.5V12l2-5h11l2 5v4.5zM4.5 16.5V19H7v-2.5M17 16.5V19h2.5v-2.5M4.5 12h15" /><circle cx="8" cy="14.3" r=".9" fill="currentColor" stroke="none" /><circle cx="16" cy="14.3" r=".9" fill="currentColor" stroke="none" /></>,
+  heart: <path d="M12 19.5S4 14.8 4 9.3A4 4 0 0 1 12 7.5a4 4 0 0 1 8 1.8c0 5.5-8 10.2-8 10.2z" />,
+  book: <path d="M5 4.5h10.5a2 2 0 0 1 2 2V20H7a2 2 0 0 1-2-2zM5 18a2 2 0 0 1 2-2h10.5" />,
+  bag: <><path d="M5 8h14l-1 12.5H6z" /><path d="M9 10V6.5a3 3 0 0 1 6 0V10" /></>,
+  suitcase: <><rect x="4" y="7.5" width="16" height="12" rx="2" /><path d="M9 7.5v-2A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5v2M4 12.5h16" /></>,
+  receipt: <path d="M6 3.5h12v17l-2-1.3-2 1.3-2-1.3-2 1.3-2-1.3-2 1.3zM9 8h6M9 11.5h6M9 15h4" />,
+  tag: <><path d="M3.5 12.5v-8h8l9 9-8 8z" /><circle cx="8" cy="9" r="1.3" /></>,
+  shield: <path d="M12 3.5 5 6v5.5c0 4.5 3 7.7 7 9 4-1.3 7-4.5 7-9V6z" />,
 } as const;
 
 export type IconName = keyof typeof ICONS;
@@ -63,17 +74,94 @@ export const MODULE_ICON: Record<ModuleName, { icon: IconName; color: string }> 
   gifts: { icon: 'gift', color: 'var(--pink)' },
 };
 
+/** Icon and colour for a money category, so a transaction is recognisable at a glance. */
+const CATEGORY_LOOK: Record<string, { icon: IconName; color: string }> = {
+  cat_housing: { icon: 'house', color: 'var(--brown)' },
+  cat_utilities: { icon: 'bolt', color: 'var(--cyan)' },
+  cat_groceries: { icon: 'cart', color: 'var(--green)' },
+  cat_eating_out: { icon: 'fork', color: 'var(--orange)' },
+  cat_transport: { icon: 'car', color: 'var(--blue)' },
+  cat_health: { icon: 'heart', color: 'var(--red)' },
+  cat_education: { icon: 'book', color: 'var(--indigo)' },
+  cat_subscriptions: { icon: 'repeat', color: 'var(--purple)' },
+  cat_shopping: { icon: 'bag', color: 'var(--mint)' },
+  cat_gifts: { icon: 'gift', color: 'var(--pink)' },
+  cat_travel: { icon: 'suitcase', color: 'var(--teal)' },
+  cat_fees: { icon: 'receipt', color: 'var(--gray)' },
+  cat_income: { icon: 'income', color: 'var(--green)' },
+  cat_savings: { icon: 'piggy', color: 'var(--green)' },
+  cat_card_payment: { icon: 'card', color: 'var(--gray)' },
+  cat_transfer: { icon: 'repeat', color: 'var(--gray)' },
+};
+
+export function categoryLook(categoryId: string, kind?: 'expense' | 'income' | 'transfer'): { icon: IconName; color: string } {
+  return CATEGORY_LOOK[categoryId]
+    ?? (kind === 'income' ? { icon: 'income', color: 'var(--green)' } : kind === 'transfer' ? { icon: 'repeat', color: 'var(--gray)' } : { icon: 'tag', color: 'var(--gray)' });
+}
+
+const AVATAR_COLORS = ['var(--blue)', 'var(--green)', 'var(--orange)', 'var(--purple)', 'var(--pink)', 'var(--teal)', 'var(--indigo)', 'var(--red)'];
+
+/** Initials in a coloured circle; the colour is stable for a name. */
+export function Avatar({ name, large = false }: { name: string; large?: boolean }) {
+  const words = name.trim().split(/\s+/).filter(Boolean);
+  const first = (w: string): string => Array.from(w)[0] ?? '';
+  const initials = (words.length > 1 ? first(words[0]!) + first(words[words.length - 1]!) : first(words[0] ?? '?')).toUpperCase();
+  let h = 0;
+  for (const ch of name) h = (h * 31 + ch.codePointAt(0)!) >>> 0;
+  return <span className={`avatar ${large ? 'lg' : ''}`} style={{ background: AVATAR_COLORS[h % AVATAR_COLORS.length] }} aria-hidden="true">{initials}</span>;
+}
+
 // ---------------------------------------------------------------- page structure
-export function PageHeader({ title, subtitle, action, back }: { title: string; subtitle?: string; action?: ReactNode; back?: { href: string; label: string } }) {
+type Back = { href: string; label: string; phoneOnly?: boolean };
+
+/** Where "‹ Back" goes when a page doesn't say. Top-level pages reached from More only need it on the phone. */
+const PARENTS: [prefix: string, back: Back][] = [
+  ['/gifts/person', { href: '/gifts', label: 'Gifts' }],
+  ['/house/goal', { href: '/house', label: 'House' }],
+  ['/money/', { href: '/money', label: 'Money' }],
+  ['/gifts', { href: '/more', label: 'More', phoneOnly: true }],
+  ['/reminders', { href: '/more', label: 'More', phoneOnly: true }],
+  ['/calendar', { href: '/more', label: 'More', phoneOnly: true }],
+  ['/notifications', { href: '/more', label: 'More', phoneOnly: true }],
+  ['/shortcuts', { href: '/more', label: 'More', phoneOnly: true }],
+  ['/settings', { href: '/more', label: 'More', phoneOnly: true }],
+];
+
+/**
+ * iOS-style header: a navigation bar (back link, page buttons) above a large title.
+ * Once the large title scrolls away the bar blurs and shows the title small in the middle.
+ * `back: null` hides the automatic back link.
+ */
+export function PageHeader({ title, subtitle, action, back }: { title: string; subtitle?: string; action?: ReactNode; back?: Back | null }) {
+  const path = (usePathname() ?? '/').replace(/(.)\/$/, '$1');
+  const link = back === undefined ? PARENTS.find(([p]) => path === p || path.startsWith(p.endsWith('/') ? p : `${p}/`))?.[1] ?? null : back;
+  const barRef = useRef<HTMLDivElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const [scrolled, setScrolled] = useState(false);
+  useEffect(() => {
+    let frame = 0;
+    const check = (): void => {
+      frame = 0;
+      const bar = barRef.current, h1 = titleRef.current;
+      if (bar && h1) setScrolled(h1.getBoundingClientRect().bottom <= bar.getBoundingClientRect().bottom);
+    };
+    const onScroll = (): void => { if (!frame) frame = requestAnimationFrame(check); };
+    check();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => { window.removeEventListener('scroll', onScroll); if (frame) cancelAnimationFrame(frame); };
+  }, []);
   return (
     <>
-      {back && <Link className="back" href={back.href}><Icon name="back" className="chev" />{back.label}</Link>}
-      <header className="page-head">
-        <div>
-          {subtitle && <p className="sub">{subtitle}</p>}
-          <h1>{title}</h1>
+      <div ref={barRef} className={`navbar ${scrolled ? 'scrolled' : ''}`}>
+        <div className="nav-left">
+          {link && <Link className={`back ${link.phoneOnly ? 'phone-only' : ''}`} href={link.href}><Icon name="back" />{link.label}</Link>}
         </div>
-        {action && <div className="head-actions">{action}</div>}
+        <div className="nav-title" aria-hidden="true">{title}</div>
+        <div className="nav-right">{action}</div>
+      </div>
+      <header className="page-head">
+        {subtitle && <p className="sub">{subtitle}</p>}
+        <h1 ref={titleRef}>{title}</h1>
       </header>
     </>
   );
@@ -90,6 +178,21 @@ export function Columns({ children }: { children: ReactNode }) {
 
 export function Group({ children, className = '' }: { children: ReactNode; className?: string }) {
   return <div className={`group ${className}`}>{children}</div>;
+}
+
+/** Small header right above a group, with an optional figure on the right (e.g. a day and its total). */
+export function GroupHead({ title, aside }: { title: ReactNode; aside?: ReactNode }) {
+  return <div className="group-head"><span>{title}</span>{aside !== undefined && <span className="aside">{aside}</span>}</div>;
+}
+
+/** Blue "New …" row at the end of a group. */
+export function AddRow({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <button type="button" className="cell add" onClick={onClick}>
+      <span className="add-dot"><Icon name="plus" /></span>
+      <div className="cell-body"><div className="cell-text"><div className="cell-title">{label}</div></div></div>
+    </button>
+  );
 }
 
 export interface RowProps {
@@ -110,33 +213,34 @@ export interface RowProps {
 /** One line in a grouped list. Becomes a link or a button when href/onClick is given. */
 export function Row({ icon, color, lead, title, sub, value, valueClass = '', href, onClick, chevron, children }: RowProps) {
   const showChev = chevron ?? !!(href || onClick);
-  const inner = (
+  const leading = lead ?? (icon ? <IconSq name={icon} color={color} /> : null);
+  const body = (
     <>
-      {lead ?? (icon ? <IconSq name={icon} color={color} /> : null)}
-      <div className="cell-body">
-        <div className="cell-text">
-          <div className="cell-title">{title}</div>
-          {sub && <div className="cell-sub">{sub}</div>}
-          {children}
-        </div>
-        {(value !== undefined || showChev) && (
-          <div className={`cell-value ${valueClass}`}>{value}{showChev && <Icon name="chevron" className="chev" />}</div>
-        )}
+      <div className="cell-text">
+        <div className="cell-title">{title}</div>
+        {sub && <div className="cell-sub">{sub}</div>}
+        {children}
       </div>
+      {(value !== undefined || showChev) && (
+        <div className={`cell-value ${valueClass}`}>{value}{showChev && <Icon name="chevron" className="chev" />}</div>
+      )}
     </>
   );
-  if (href) return <Link className="cell" href={href}>{inner}</Link>;
+  if (href) return <Link className="cell" href={href}>{leading}<div className="cell-body">{body}</div></Link>;
   if (onClick) {
-    // A div with button semantics, so rows may contain their own buttons (a <button> can't nest one).
+    // The whole row reacts to a tap, but only the body is the "button" for keyboards and screen readers,
+    // so a control in the lead (e.g. a tick) is its own button next to it rather than nested inside it.
     return (
-      <div role="button" tabIndex={0} className="cell tap"
-        onClick={(e) => { if (!(e.target as HTMLElement).closest('button, a, input, select, textarea')) onClick(); }}
-        onKeyDown={(e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) { e.preventDefault(); onClick(); } }}>
-        {inner}
+      <div className="cell tap" onClick={(e) => { if (!(e.target as HTMLElement).closest('button, a, input, select, textarea')) onClick(); }}>
+        {leading}
+        <div role="button" tabIndex={0} className="cell-body"
+          onKeyDown={(e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) { e.preventDefault(); onClick(); } }}>
+          {body}
+        </div>
       </div>
     );
   }
-  return <div className="cell">{inner}</div>;
+  return <div className="cell">{leading}<div className="cell-body">{body}</div></div>;
 }
 
 export function Empty({ children }: { children: ReactNode }) {
@@ -148,7 +252,7 @@ export function ErrorCard({ error, retry }: { error: string; retry: () => void }
 }
 
 export function Loading() {
-  return <p className="muted center pad">Loading…</p>;
+  return <div className="loading" role="status" aria-label="Loading"><span className="spinner" /></div>;
 }
 
 // ---------------------------------------------------------------- small visuals
@@ -217,27 +321,61 @@ export function useMoney(): { money: (m: number | null | undefined) => string; s
 }
 
 // ---------------------------------------------------------------- agenda
+/** "Today", "Tomorrow", "In 5 days", "In 3 weeks". */
+export function whenFromNow(iso: string, today: string): string {
+  const n = daysBetween(today, iso);
+  if (n === 0) return 'Today';
+  if (n === 1) return 'Tomorrow';
+  if (n === -1) return 'Yesterday';
+  if (n < 0) return `${-n} days ago`;
+  if (n < 14) return `In ${n} days`;
+  if (n < 60) return `In ${Math.round(n / 7)} weeks`;
+  return `In ${Math.round(n / 30)} months`;
+}
+
+/** Module colours that stay readable as small text on a white card (plain green/orange are too light). */
+const MODULE_TEXT: Record<ModuleName, string> = {
+  finance: 'var(--green-text)', vault: 'var(--indigo)', reminders: 'var(--orange-text)', gifts: 'var(--pink)',
+};
+
+/** Upcoming items with a calendar-style date on the left; the weekday takes the module's colour. */
 export function AgendaList({ items, limit = 50 }: { items: AgendaItem[]; limit?: number }) {
   const { today } = useApp();
   if (!items.length) return <Group><Empty>Nothing coming up. Enjoy it.</Empty></Group>;
+  const shown = items.slice(0, limit);
   return (
     <Group>
-      {items.slice(0, limit).map((it) => {
-        const mi = MODULE_ICON[it.module];
-        return <Row key={it.id} icon={mi.icon} color={mi.color} title={it.title} sub={relDay(it.date, today)} value={it.time ?? undefined} />;
+      {shown.map((it, i) => {
+        const sameDay = i > 0 && shown[i - 1]!.date === it.date;
+        const tile = (
+          <span className="date-tile" aria-hidden={sameDay}>
+            {!sameDay && <>
+              <span className="dow" style={{ color: MODULE_TEXT[it.module] }}>{fmtDate(it.date, { weekday: 'short' })}</span>
+              <span className="dom">{Number(it.date.slice(8, 10))}</span>
+            </>}
+          </span>
+        );
+        // Within a week the relative day says it all; further out, add the date so the month is clear.
+        const soon = daysBetween(today, it.date) < 7;
+        const sub = soon ? whenFromNow(it.date, today) : `${fmtDate(it.date, { day: 'numeric', month: 'long' })} · ${whenFromNow(it.date, today).toLowerCase()}`;
+        return <Row key={it.id} lead={tile} title={it.title} sub={sub} value={it.time ?? undefined} />;
       })}
     </Group>
   );
 }
 
 // ---------------------------------------------------------------- forecast chart
-/** Step chart of the next days' balance with the lowest point marked. */
-export function ForecastChart({ forecast, height = 150 }: { forecast: Forecast; height?: number }) {
+/**
+ * Step chart of the next days' balance with the lowest point marked. The SVG stretches to the card
+ * (lines keep their width); the marker, its label and the axis are HTML so text never gets squashed.
+ */
+export function ForecastChart({ forecast }: { forecast: Forecast }) {
   const m = useMoney();
+  const gradientId = useId();
   const days = forecast.days;
   if (days.length < 2) return <Empty>Set your account balance to see the forecast.</Empty>;
-  const W = 600, H = height, top = 22, bottom = H - 22;
-  const vals = days.map((d) => d.balance_minor);
+  const W = 600, H = 120, top = 26, bottom = H - 4;
+  const vals = [forecast.start_balance_minor, ...days.map((d) => d.balance_minor)];
   const lo = Math.min(0, ...vals), hi = Math.max(0, ...vals);
   const span = hi - lo || 1;
   const x = (i: number): number => (i / (days.length - 1)) * W;
@@ -245,19 +383,37 @@ export function ForecastChart({ forecast, height = 150 }: { forecast: Forecast; 
   let d = `M0 ${y(forecast.start_balance_minor).toFixed(1)}`;
   days.forEach((day, i) => { d += ` H${x(i).toFixed(1)} V${y(day.balance_minor).toFixed(1)}`; });
   const lowIdx = Math.max(0, days.findIndex((day) => day.date === forecast.lowest.date));
-  const lx = x(lowIdx), ly = y(forecast.lowest.balance_minor);
+  const lx = (x(lowIdx) / W) * 100, ly = (y(forecast.lowest.balance_minor) / H) * 100;
   const negative = forecast.lowest.balance_minor < 0;
-  const anchor = lx < 60 ? 'start' : lx > W - 60 ? 'end' : 'middle';
+  const color = negative ? 'var(--red)' : 'var(--blue)';
+  // Keep the label inside the card: hug the left/right edge near the ends, sit above the dot (or below it near the top).
+  const shiftX = lx < 15 ? '0' : lx > 85 ? '-100%' : '-50%';
+  const below = ly < 35;
   return (
-    <svg className="chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Lowest balance ${m.short(forecast.lowest.balance_minor)} on ${fmtDate(forecast.lowest.date)}`}>
-      {lo < 0 && <line x1="0" x2={W} y1={y(0)} y2={y(0)} stroke="var(--red)" strokeDasharray="3 4" opacity=".6" />}
-      <path d={`${d} V${bottom} H0 Z`} fill={negative ? 'var(--red)' : 'var(--blue)'} opacity=".08" />
-      <path d={d} fill="none" stroke={negative ? 'var(--red)' : 'var(--blue)'} strokeWidth="2.2" strokeLinejoin="round" />
-      <circle cx={lx} cy={ly} r="4.5" fill="var(--card)" stroke={negative ? 'var(--red)' : 'var(--blue)'} strokeWidth="2.2" />
-      <text x={lx} y={Math.max(12, ly - 10)} textAnchor={anchor} style={{ fill: 'var(--text)', fontWeight: 600 }}>{m.short(forecast.lowest.balance_minor)}</text>
-      <text x="0" y={H - 4}>Today</text>
-      <text x={W} y={H - 4} textAnchor="end">{fmtDate(forecast.to, { day: 'numeric', month: 'short' })}</text>
-    </svg>
+    <div className="fchart" style={{ ['--line-color' as string]: color }} role="img"
+      aria-label={`Lowest balance ${m.short(forecast.lowest.balance_minor)} on ${fmtDate(forecast.lowest.date)}`}>
+      {/* The plot box is exactly the SVG's height, so the marker's % position matches the line. */}
+      <div className="plot">
+        <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-hidden="true">
+          <defs>
+            <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stopColor={color} stopOpacity=".28" />
+              <stop offset="1" stopColor={color} stopOpacity="0" />
+            </linearGradient>
+          </defs>
+          {lo < 0 && <line x1="0" x2={W} y1={y(0)} y2={y(0)} stroke="var(--red)" strokeDasharray="4 5" opacity=".7" vectorEffect="non-scaling-stroke" />}
+          <path d={`${d} V${bottom} H0 Z`} fill={`url(#${gradientId})`} />
+          <path d={d} fill="none" stroke={color} strokeWidth="2.2" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
+        </svg>
+        <span className="low-dot" style={{ left: `${lx}%`, top: `${ly}%` }} />
+        <span className="low-label" style={{
+          left: `${lx}%`, top: `${ly}%`,
+          transform: `translate(${shiftX}, ${below ? '12px' : 'calc(-100% - 12px)'})`,
+          color: negative ? 'var(--red)' : 'var(--text)',
+        }}>{m.short(forecast.lowest.balance_minor)}</span>
+      </div>
+      <div className="axis"><span>Today</span><span>{fmtDate(forecast.to, { day: 'numeric', month: 'short' })}</span></div>
+    </div>
   );
 }
 
@@ -303,7 +459,7 @@ export function NudgeList({ nudges, onChanged }: { nudges: Nudge[]; onChanged: (
                 <div className="nudge-actions">
                   {n.actions.map((a) => (
                     <button key={a.label} type="button" disabled={busy === n.id}
-                      className={`small ${a.style === 'primary' ? '' : a.style === 'danger' ? 'destructive' : 'secondary'}`}
+                      className={`small ${a.style === 'primary' ? '' : a.style === 'danger' ? 'tinted-red' : 'secondary'}`}
                       onClick={() => void run(n, a)}>{a.label}</button>
                   ))}
                 </div>

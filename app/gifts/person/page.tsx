@@ -8,12 +8,12 @@ import { parseMoney } from '../../../lib/money';
 import type { GiftIdea, PersonWithNext } from '../../../shared/types';
 import { useApp } from '../../../components/app-context';
 import { str } from '../../../components/FormDialog';
-import { Empty, ErrorCard, Loading, PageHeader, useLoad, useMoney } from '../../../components/ui';
+import { AddRow, Empty, ErrorCard, Group, Loading, PageHeader, Row, Section, useLoad, useMoney, whenFromNow } from '../../../components/ui';
 
 function Person() {
   const id = useSearchParams()?.get('id') ?? '';
   const router = useRouter();
-  const { openForm, toast, confirm } = useApp();
+  const { openForm, toast, confirm, today } = useApp();
   const m = useMoney();
   const [ideaText, setIdeaText] = useState('');
   const { data, error, reload } = useLoad(async () => {
@@ -63,67 +63,81 @@ function Person() {
     },
   });
 
+  /** Run a row action; on failure say so instead of failing silently. */
+  const act = async (fn: () => Promise<unknown>): Promise<void> => {
+    try { await fn(); reload(); } catch (e) { toast(e instanceof Error ? e.message : 'Could not do that', 'bad'); }
+  };
+
+  const IDEA_LOOK = {
+    idea: { icon: 'gift', color: 'var(--pink)' },
+    bought: { icon: 'bag', color: 'var(--orange)' },
+    given: { icon: 'check', color: 'var(--green)' },
+  } as const;
+
   return (
     <>
-      <PageHeader title={p.name} />
-      <div className="card">
-        <h2>Dates</h2>
-        {p.occasions.length ? (
-          <ul className="list">
-            {p.occasions.map((o) => (
-              <li key={o.id} className="row">
-                <div>
-                  <div className="title">{o.type === 'birthday' ? 'Birthday' : o.label || o.type}</div>
-                  <div className="sub">{o.next_date ? `${fmtDate(o.next_date, { day: 'numeric', month: 'long' })} · in ${o.days_until} days` : ''} · reminder {o.lead_days} days before</div>
-                </div>
-                <button className="danger" aria-label="Delete" onClick={async () => {
-                  if (await confirm('Delete this date?')) { await del(`/api/occasions/${o.id}`); reload(); }
-                }}>×</button>
-              </li>
-            ))}
-          </ul>
-        ) : <Empty>No dates yet.</Empty>}
-        <button className="secondary full" onClick={addOccasion}>Add date</button>
-      </div>
+      <PageHeader title={p.name} subtitle={p.relationship ?? undefined} />
 
-      <div className="card">
-        <h2>Gift ideas</h2>
-        <form className="inline-form" onSubmit={async (e) => {
-          e.preventDefault();
-          if (!ideaText.trim()) return;
-          const r = await post<{ warning: string | null }>('/api/gifts/ideas', { person_id: p.id, text: ideaText });
-          if (r.warning) toast(r.warning, 'bad');
-          setIdeaText('');
-          reload();
-        }}>
-          <input placeholder="New idea" maxLength={300} value={ideaText} onChange={(e) => setIdeaText(e.target.value)} />
-          <button type="submit">Add</button>
-        </form>
-        {data.ideas.length ? (
-          <ul className="list">
-            {data.ideas.map((i) => (
-              <li key={i.id} className="row">
-                <div>
-                  <div className="title">{i.text}</div>
-                  <div className="sub">{[i.est_minor ? `~${m.money(i.est_minor)}` : null, i.status !== 'idea' ? i.status : null].filter(Boolean).join(' · ')}</div>
-                </div>
-                <div className="row">
-                  {i.status === 'idea' && <button className="ghost" onClick={() => markBought(i)}>Bought</button>}
-                  {i.status === 'bought' && <button className="ghost" onClick={async () => { await put(`/api/gifts/ideas/${i.id}`, { status: 'given' }); reload(); }}>Given</button>}
-                  {i.status === 'given' && <span className="chip muted">Given {i.given_at ? fmtDate(i.given_at, { month: 'short', year: 'numeric' }) : ''}</span>}
-                  <button className="danger" aria-label="Delete" onClick={async () => { await del(`/api/gifts/ideas/${i.id}`); reload(); }}>×</button>
-                </div>
-              </li>
-            ))}
-          </ul>
-        ) : <Empty>No ideas yet.</Empty>}
-      </div>
+      <Section title="Dates" />
+      <Group>
+        {p.occasions.map((o) => (
+          <Row key={o.id} icon={o.type === 'birthday' ? 'gift' : 'calendar'} color={o.type === 'birthday' ? 'var(--pink)' : 'var(--red)'}
+            title={o.type === 'birthday' ? 'Birthday' : o.label || o.type}
+            sub={o.next_date ? `${fmtDate(o.next_date, { day: 'numeric', month: 'long' })} · ${whenFromNow(o.next_date, today).toLowerCase()} · reminder ${o.lead_days} days before` : undefined}
+            value={
+              <button type="button" className="x-btn" aria-label="Delete this date" onClick={async () => {
+                if (await confirm('Delete this date?')) await act(() => del(`/api/occasions/${o.id}`));
+              }}>×</button>
+            } />
+        ))}
+        <AddRow label="Add date" onClick={addOccasion} />
+      </Group>
 
-      <div className="actions">
-        <button className="danger" onClick={async () => {
-          if (await confirm(`Delete ${p.name}, their dates and gift ideas?`)) { await del(`/api/people/${p.id}`); router.push('/gifts'); }
+      <Section title="Gift ideas" />
+      <Group>
+        <div className="cell">
+          <div className="cell-body">
+            <form className="inline-form" style={{ flex: 1 }} onSubmit={async (e) => {
+              e.preventDefault();
+              if (!ideaText.trim()) return;
+              await act(async () => {
+                const r = await post<{ warning: string | null }>('/api/gifts/ideas', { person_id: p.id, text: ideaText });
+                if (r.warning) toast(r.warning, 'bad');
+                setIdeaText('');
+              });
+            }}>
+              <input placeholder="New idea" aria-label="New gift idea" maxLength={300} value={ideaText} onChange={(e) => setIdeaText(e.target.value)} />
+              <button type="submit">Add</button>
+            </form>
+          </div>
+        </div>
+        {data.ideas.length === 0 && <Empty>No ideas yet.</Empty>}
+        {data.ideas.map((i) => {
+          const look = IDEA_LOOK[i.status];
+          const status = i.status === 'given' ? `Given${i.given_at ? ` ${fmtDate(i.given_at, { month: 'short', year: 'numeric' })}` : ''}`
+            : i.status === 'bought' ? 'Bought' : null;
+          return (
+            <Row key={i.id} icon={look.icon} color={look.color} title={i.text}
+              sub={[i.est_minor ? `About ${m.money(i.est_minor)}` : null, status].filter(Boolean).join(' · ') || undefined}
+              value={
+                <>
+                  {i.status === 'idea' && <button type="button" className="small secondary" onClick={() => markBought(i)}>Bought</button>}
+                  {i.status === 'bought' && <button type="button" className="small secondary" onClick={() => void act(() => put(`/api/gifts/ideas/${i.id}`, { status: 'given' }))}>Given</button>}
+                  <button type="button" className="x-btn" aria-label={`Delete “${i.text}”`} onClick={async () => {
+                    if (await confirm('Delete this idea?')) await act(() => del(`/api/gifts/ideas/${i.id}`));
+                  }}>×</button>
+                </>
+              } />
+          );
+        })}
+      </Group>
+
+      <Group>
+        <button type="button" className="cell destructive-row" onClick={async () => {
+          if (!(await confirm(`Delete ${p.name}, their dates and gift ideas?`))) return;
+          try { await del(`/api/people/${p.id}`); router.push('/gifts'); } catch (e) { toast(e instanceof Error ? e.message : 'Could not delete', 'bad'); }
         }}>Delete person</button>
-      </div>
+      </Group>
     </>
   );
 }

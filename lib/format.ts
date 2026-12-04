@@ -29,14 +29,6 @@ export function daysBetween(a: string, b: string): number {
   return Math.round((toUtc(b).getTime() - toUtc(a).getTime()) / 86400000);
 }
 
-export function relDay(iso: string, today: string): string {
-  const n = daysBetween(today, iso);
-  if (n === 0) return 'Today';
-  if (n === 1) return 'Tomorrow';
-  if (n > 1 && n < 7) return fmtDate(iso, { weekday: 'long' });
-  return fmtDate(iso);
-}
-
 /** Month of the first deposit: this month if payday hasn't passed yet, otherwise next month. */
 export function firstDepositMonth(today: string, payday = 5): string {
   return Number(today.slice(8, 10)) > payday ? addMonthKey(today.slice(0, 7), 1) : today.slice(0, 7);
