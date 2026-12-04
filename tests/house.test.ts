@@ -512,3 +512,36 @@ test('deadline guard: 90% of the plan every month ends behind; following the pla
   const exact = computePlan(g, months.map((month) => ({ month, amount_minor: dep })), g.target_month);
   assert.ok(exact.status === 'on_track' || exact.status === 'reached', exact.status);
 });
+
+// ---- v5: helpers for the house-hunting list (downPaymentCheck, houseBasis, costAtPrice)
+import { downPaymentCheck, houseBasis, costAtPrice } from '../worker/modules/house.ts';
+import { getSettings } from '../worker/core/db.ts';
+
+test('downPaymentCheck: fund + FGTS minus closing costs covers 20%', () => {
+  const r = downPaymentCheck(45_000_000, { fundMinor: 10_000_000, fgtsMinor: 2_000_000, useFgts: true, closingRate: 0.05, minDownShare: 0.2 });
+  assert.equal(r.down_payment_minor, 9_750_000);
+  assert.equal(r.ok, true);
+  assert.equal(r.shortfall_minor, 0);
+  assert.ok(Math.abs(r.share - 0.21667) < 0.0001);
+});
+
+test('downPaymentCheck: short of 20% reports the shortfall', () => {
+  const r = downPaymentCheck(50_000_000, { fundMinor: 10_000_000, fgtsMinor: 0, useFgts: true, closingRate: 0.05, minDownShare: 0.2 });
+  assert.deepEqual({ down: r.down_payment_minor, ok: r.ok, short: r.shortfall_minor }, { down: 7_500_000, ok: false, short: 2_500_000 });
+});
+
+test('downPaymentCheck: FGTS ignored when not used', () => {
+  const r = downPaymentCheck(45_000_000, { fundMinor: 10_000_000, fgtsMinor: 2_000_000, useFgts: false, closingRate: 0.05, minDownShare: 0.2 });
+  assert.equal(r.down_payment_minor, 7_750_000);
+  assert.equal(r.ok, false);
+  assert.equal(r.shortfall_minor, 1_250_000);
+});
+
+test('houseBasis and costAtPrice are null without a goal or a purchase month', async () => {
+  const DB = createD1();
+  applyMigrations(DB);
+  const e: Env = { DB, VAULT: createR2() };
+  const s = await getSettings(e);
+  assert.equal(await houseBasis(e, s), null);
+  assert.equal(await costAtPrice(e, s, 40_000_000), null);
+});

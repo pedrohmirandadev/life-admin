@@ -82,6 +82,11 @@ all linked to **Apple Calendar**.
   first paint as `<html data-theme>`; dark CSS rules use both the guarded media query and `[data-theme="dark"]`.
 - v4.2 **Apple Pay** → Shortcuts 'Transação/Carteira' automation → `/api/siri/wallet` (structured; merchant verbatim;
   one automation per card; dedupe 3 min; foreign currency skipped). No FinanceKit (native-only, not in Brazil).
+- v5 **House hunting** ("Flats for sale", module `listings`): **Search now** in the browser calls Chaves na Mão's official
+  MCP service (no auth, CORS `*`) — 30 sequential calls per tap, cool-down, no Cron/background search (their terms forbid
+  automated collection; the user chose to keep every result anyway). Every returned listing is stored with price history;
+  ranked by price/m² vs neighbourhood median + parking + metro neighbourhood; down-payment check from the House plan;
+  visits are TimedItems. QuintoAndar/ZAP/VivaReal/OLX/Imovelweb/Loft/Lopes/Netimóveis rejected (blocked or terms).
 
 ## Code conventions
 - `shared/types.ts` = API types used by both Worker and app. Change it first when an API changes.
@@ -109,3 +114,6 @@ on a real iPhone: Face ID login/unlock, vault PRF, push deep links (incl. review
 installed app, login screen in the last language used.
 **v4.2 built** (CONTRACTS.md "v4.2", plan `docs/superpowers/plans/2026-12-01-wallet-automation.md`): Apple Pay → Shortcuts
 'Transação/Carteira' automation → `/api/siri/wallet`. Still to verify on a real iPhone: the automation and iOS labels.
+**v5 house hunting** (CONTRACTS.md "v5 Listings", plan `docs/superpowers/plans/2026-12-04-house-hunting.md`): `/house/listings`.
+Still to verify: a search on the deployed free plan (D1 query budget; local SQLite has no limit), and on a real
+iPhone: Search now from the installed app, visit alerts.

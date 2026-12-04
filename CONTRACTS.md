@@ -118,7 +118,73 @@ FeedToken         { id, tokenHash, createdAt, revokedAt? }
 - Nudges: price_increase only for subscriptions. Forecast: accounts with no balance ever set don't count towards the
   start balance; with none set, `days` is empty and `stale_accounts` lists them.
 
+## v5 Listings (house-hunter, 2026-12-04): "Flats for sale" from Chaves na Mão, on a tap
+Spec `docs/superpowers/specs/2026-12-04-house-hunting-design.md`, plan `docs/superpowers/plans/2026-12-04-house-hunting.md`.
+
+**Search**
+- **Source:** Chaves na Mão's official MCP service `POST https://www.chavesnamao.com.br/api/mcp/`, tool
+  `search_realty_listings`. No auth; CORS `*`.
+- **Who calls it:** the **browser** (`lib/chavesnamao-client.ts`), only when the user taps "Search now". There is
+  no Cron or background search: the user was told Chaves na Mão's terms forbid automated collection, and chose to
+  keep every listing their searches return.
+- **Limits:** calls are sequential; 30 per tap; pages per neighbourhood = `min(3, floor(30 / chosen))`. The client
+  stops at the first non-2xx or a 10 s timeout. Cool-down is 3 min after a tap, 10 min after a 429; the 3 min is
+  recorded when the tap starts (`RunDeps.onStart`), so leaving mid-tap cannot start a second one at once.
+- **Client → Worker:** only the fields `normalizeResult` reads are sent, at most 60 results per ingest request.
+  A neighbourhood whose results include no flat of its own (their filter is a loose match) is reported as empty.
+- **Profile:** `shared/listings-config.ts` (`LISTINGS`) holds the profile and the 26 neighbourhoods. Near metro means
+  the neighbourhood is in `LISTINGS.metroNeighbourhoods`, because the service's `proximity` search doesn't filter.
+- **Types** in `shared/types.ts`: `Listing*`, `DownPayment*`, `ModuleName += 'listings'`,
+  `TimedKind += 'listing_visit'`.
+
+**Storage**
+- Migration `0011_listings.sql` creates `listings` (`UNIQUE(source, external_id)`), `listing_prices` (a row only
+  when the price changes), `listing_visits` and `listing_neighbourhoods`.
+
+**API** (session cookie)
+- `POST /api/listings/ingest` with `ListingIngestBody` → `ListingIngestResult`.
+  - Bad rows are dropped: not `venda` / `apartamento`, a non-integer price, over R$ 450k, under 50 m² or over
+    400 m² (`maxAreaM2`, typos), a foreign url, or a city + neighbourhood outside the configured ones.
+  - A flat's `area_key` comes from its own city + neighbourhood (`areaOf`), not from the batch.
+  - A batch is stored in a fixed number of D1 statements (`json_each`): ≤ 10 queries per request for 60 rows
+    (free plan: 50). A price row is added whenever the price differs from the last recorded one, or none exists.
+  - Re-ingesting never changes `status`, `notes` or `condo_iptu_minor`.
+- `GET /api/listings?filter=all|new|cheaper|saved|hidden&area=all|guarulhos|north|east` → `ListingsResponse`. `all` = active + saved, sorted by
+  score desc, then price per m² asc. At most the best 200 (within the area) plus every saved one; `total_count` = matches before the cap.
+  Detail and PUT read only the listing's own area.
+- `GET /api/listings/:id` → `ListingDetail`.
+- `PUT /api/listings/:id` with `{ status?, notes?, condo_iptu_minor? }`.
+- `POST /api/listings/:id/visits` with `{ date, time, notes? }` → 201.
+- `DELETE /api/listings/visits/:visitId`.
+
+**Ranking and badges**
+- **Score** 0–100: price per m² against the neighbourhood median, 80 points. The median uses active + saved listings
+  seen within 60 days, needs at least 5 values, and falls back to the area median, then neutral (40). Points are
+  80 at −20%, 40 at the median and 0 at +20%. Parking adds 10, near metro adds 10.
+- **Suspect:** more than 60% below the median (`suspectBelow`) is a typo or a rent price: `suspect: true`, no price
+  points, ranked after every plausible listing, and a "Check price and size" chip.
+- **NEW** = first seen within 7 days. **CHEAPER** = the latest price row is below the previous one and within
+  30 days.
+
+**House**
+- `house.ts` exports `downPaymentCheck` (pure, same rule as the simulator), `houseBasis`
+  (month = `purchase_month ?? goal.target_month`) and `costAtPrice` (the plan system's first instalment).
+
+**Visits**
+- `listings.provider` gives one TimedItem per visit, kind `listing_visit`.
+  - **Title:** `tr('listings.visit_title', { neighbourhood })`.
+  - **Notes:** the listing url.
+  - **Alerts:** the day before at 9:00, and 2 h before.
+- Push deep link: `/house/listings?visit=<id>`.
+
+**Screen and words**
+- `app/house/listings/page.tsx`, reached from a "Flats for sale" row on `/house`.
+- Words in `lib/i18n/listings.ts` and `worker/i18n/listings.ts`.
+- CSP adds `https://www.chavesnamao.com.br` to `connect-src` and `img-src`.
+
 ## Contract change log
+- v5 — Listings (house hunting) above: `listings` module, migration `0011_listings.sql`, `shared/listings-config.ts`,
+  `Listing*` types, `house.ts` down-payment/cost exports, `/house/listings`, CSP for chavesnamao.com.br.
 - v0 — initial draft shipped with the agent kit.
 - v0.1 — added SavingsGoal, GoalContribution, goal_deposit / goal_checkin TimedItems.
 - v1 — TimedItem uses date + time; providers return series; SQL schema in migrations/0001_init.sql is the source of truth for columns.

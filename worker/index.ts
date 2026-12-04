@@ -22,6 +22,7 @@ import * as house from './modules/house.ts';
 import * as upkeep from './modules/upkeep.ts';
 import * as watchlist from './modules/watchlist.ts';
 import * as review from './modules/review.ts';
+import * as listings from './modules/listings.ts';
 import * as calendar from './integrations/calendar.ts';
 import * as bcb from './integrations/bcb.ts';
 import * as push from './integrations/push.ts';
@@ -32,7 +33,7 @@ import type { Settings } from '../shared/types.ts';
 
 /** Every module that has dates. Add a provider here and it shows up in the agenda and Apple Calendar. */
 export const providers: TimedItemProvider[] = [
-  finance.provider, goals.provider, vault.provider, reminders.provider, gifts.provider, upkeep.provider,
+  finance.provider, goals.provider, vault.provider, reminders.provider, gifts.provider, upkeep.provider, listings.provider,
 ];
 
 /** Every module that has nudges. They show on Home and, when push-worthy, as notifications. */
@@ -106,6 +107,7 @@ function buildRouter(): Router {
   shortcuts.register(r);
   upkeep.register(r, providers);
   watchlist.register(r);
+  listings.register(r);
   passkeys.register(r);
   // Behind the unlocked cookie session like every route above (handleApi); bearer keys only open /api/siri/*.
   review.register(r, providers);

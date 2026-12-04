@@ -273,6 +273,7 @@ export function itemUrl(item: AgendaItem): string {
     case 'gifts': return '/gifts';
     case 'reminders': return '/reminders';
     case 'upkeep': return `/upkeep/item?id=${encodeURIComponent(item.sourceRef.entityId)}`;
+    case 'listings': return `/house/listings?visit=${encodeURIComponent(item.sourceRef.entityId)}`;
     default: return '/';
   }
 }

@@ -243,6 +243,9 @@ export default function HousePage() {
   return (
     <>
       {header}
+      <Group>
+        <Row icon="house" color="var(--blue)" title={t('money.flats_for_sale')} sub={t('money.flats_for_sale_sub')} href="/house/listings" />
+      </Group>
       <Columns>
         <div>
           {goal ? (

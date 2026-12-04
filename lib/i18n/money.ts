@@ -195,6 +195,8 @@ export const en = {
   // House
   'money.house': 'House',
   'money.house_sub': 'Estimates, not offers',
+  'money.flats_for_sale': 'Flats for sale',
+  'money.flats_for_sale_sub': 'Search Chaves na Mão and compare with your fund',
   'money.your_choice': 'Your choice',
   'money.first_installment': 'First installment',
   'money.last_installment': 'Last installment',
@@ -454,6 +456,8 @@ export const pt: Record<keyof typeof en, string> = {
   'money.goal_created': 'Meta criada',
 
   'money.house': 'Casa',
+  'money.flats_for_sale': 'Apartamentos à venda',
+  'money.flats_for_sale_sub': 'Busque no Chaves na Mão e compare com sua reserva',
   'money.house_sub': 'Estimativas, não propostas',
   'money.your_choice': 'Sua escolha',
   'money.first_installment': 'Primeira parcela',
