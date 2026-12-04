@@ -75,6 +75,7 @@ export const MODULE_ICON: Record<ModuleName, { icon: IconName; color: string }> 
   reminders: { icon: 'bell', color: 'var(--orange)' },
   gifts: { icon: 'gift', color: 'var(--pink)' },
   upkeep: { icon: 'wrench', color: 'var(--teal)' },
+  listings: { icon: 'house', color: 'var(--blue)' },
 };
 
 /** Icon and colour for a money category, so a transaction is recognisable at a glance. */
@@ -124,6 +125,7 @@ type Back = { href: string; label: string; phoneOnly?: boolean };
 const PARENTS: [prefix: string, back: { href: string; labelKey: string; phoneOnly?: boolean }][] = [
   ['/gifts/person', { href: '/gifts', labelKey: 'shell.nav.gifts' }],
   ['/house/goal', { href: '/house', labelKey: 'shell.nav.house' }],
+  ['/house/listings', { href: '/house', labelKey: 'shell.nav.house' }],
   ['/money/', { href: '/money', labelKey: 'shell.nav.money' }],
   ...['/review', '/gifts', '/reminders', '/upkeep', '/renewals', '/watchlist', '/calendar', '/notifications', '/shortcuts', '/security', '/settings']
     .map((p): [string, { href: string; labelKey: string; phoneOnly: boolean }] => [p, { href: '/more', labelKey: 'shell.nav.more', phoneOnly: true }]),
@@ -332,7 +334,7 @@ export { whenFromNow };
 
 /** Module colours that stay readable as small text on a white card (plain green/orange are too light). */
 const MODULE_TEXT: Record<ModuleName, string> = {
-  finance: 'var(--green-text)', vault: 'var(--indigo)', reminders: 'var(--orange-text)', gifts: 'var(--pink)', upkeep: 'var(--teal-text)',
+  finance: 'var(--green-text)', vault: 'var(--indigo)', reminders: 'var(--orange-text)', gifts: 'var(--pink)', upkeep: 'var(--teal-text)', listings: 'var(--blue)',
 };
 
 /** Upcoming items with a calendar-style date on the left; the weekday takes the module's colour. */

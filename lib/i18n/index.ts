@@ -12,10 +12,11 @@ import * as vault from './vault.ts';
 import * as watchlist from './watchlist.ts';
 import * as reminders from './reminders.ts';
 import * as calendar from './calendar.ts';
+import * as listings from './listings.ts';
 
 export type Dict = Record<string, string>;
 
-const MODULES = [common, shell, review, upkeep, gifts, money, vault, watchlist, reminders, calendar];
+const MODULES = [common, shell, review, upkeep, gifts, money, vault, watchlist, reminders, calendar, listings];
 
 export const EN: Dict = Object.assign({}, ...MODULES.map((m) => m.en));
 export const PT: Dict = Object.assign({}, ...MODULES.map((m) => m.pt));

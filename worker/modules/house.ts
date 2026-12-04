@@ -9,7 +9,7 @@ import type { Router } from '../core/router.ts';
 import { tr } from '../core/i18n.ts';
 import type { NudgeProvider } from '../core/nudges.ts';
 import type { Env } from '../env.ts';
-import type { Goal, GoalPlan, GoalWithPlan, HousePlan, HouseScenario, HouseSimulation, LoanSummary, Nudge, RateInfo, Settings } from '../../shared/types.ts';
+import type { DownPaymentBasis, DownPaymentResult, Goal, GoalPlan, GoalWithPlan, HousePlan, HouseScenario, HouseSimulation, LoanSummary, Nudge, RateInfo, Settings } from '../../shared/types.ts';
 import { getRate, refreshRatesIfStale } from '../integrations/bcb.ts';
 import { withPlan } from './goals.ts';
 
@@ -282,6 +282,49 @@ async function view(env: Env, settings: Settings, plan: HousePlan): Promise<{ pl
   const today = todayIn(settings.timezone);
   const goal = await houseGoal(env, plan, settings);
   return { plan, simulation: simulateFor(plan, goal, today, settings), scenarios: scenariosFor(plan, goal, today), cdi: await getRate(env, 'cdi_annual') };
+}
+
+// ---------------------------------------------------------------- v5: house hunting helpers
+export interface DownPaymentInputs { fundMinor: number; fgtsMinor: number; useFgts: boolean; closingRate: number; minDownShare: number }
+
+/** The simulator's down-payment rule for one price: down = min(price, fund + FGTS − closing costs); ok = down ≥ min share. */
+export function downPaymentCheck(priceMinor: number, b: DownPaymentInputs): DownPaymentResult {
+  const price = Math.max(0, Math.round(priceMinor));
+  const funds = b.fundMinor + (b.useFgts ? b.fgtsMinor : 0);
+  const down = Math.min(price, Math.max(0, funds - Math.round(price * b.closingRate)));
+  const share = price > 0 ? down / price : 0;
+  return {
+    down_payment_minor: down,
+    share,
+    ok: price > 0 && share + 1e-9 >= b.minDownShare,
+    shortfall_minor: Math.max(0, Math.ceil(price * b.minDownShare) - down),
+  };
+}
+
+/** The purchase month: the House plan's, else the house goal's target month; null when neither exists. */
+function purchaseMonth(plan: HousePlan, goal: GoalWithPlan | null): string | null {
+  return plan.purchase_month ?? goal?.target_month ?? null;
+}
+
+/** Fund and FGTS at the purchase month, computed once for a whole list of listings. */
+export async function houseBasis(env: Env, settings: Settings): Promise<DownPaymentBasis | null> {
+  const plan = await loadPlan(env);
+  const goal = await houseGoal(env, plan, settings);
+  const month = purchaseMonth(plan, goal);
+  if (!month) return null;
+  const inp = inputsFor(plan, goal, month, 0, todayIn(settings.timezone));
+  return { month, fund_minor: Math.round(inp.fundMinor), fgts_minor: Math.round(inp.fgtsMinor), use_fgts: inp.useFgts, closing_rate: inp.closingRate, min_down_share: inp.minDownShare };
+}
+
+/** The House plan's first loan instalment (its own system, SAC or Price) if this price were bought at the purchase month. */
+export async function costAtPrice(env: Env, settings: Settings, priceMinor: number): Promise<{ system: 'sac' | 'price'; first_installment_minor: number } | null> {
+  const plan = await loadPlan(env);
+  const goal = await houseGoal(env, plan, settings);
+  const month = purchaseMonth(plan, goal);
+  if (!month) return null;
+  const sim = simulateHouse(inputsFor(plan, goal, month, priceMinor, todayIn(settings.timezone)));
+  const chosen = plan.amortization === 'sac' ? sim.sac : sim.price;
+  return { system: plan.amortization, first_installment_minor: chosen.first_installment_minor };
 }
 
 export function register(router: Router): void {

@@ -11,8 +11,9 @@ import * as finance from '../i18n/finance.ts';
 import * as vault from '../i18n/vault.ts';
 import * as reminders from '../i18n/reminders.ts';
 import * as calendar from '../i18n/calendar.ts';
+import * as listings from '../i18n/listings.ts';
 
-const MODULES = [common, review, upkeep, gifts, finance, vault, reminders, calendar];
+const MODULES = [common, review, upkeep, gifts, finance, vault, reminders, calendar, listings];
 
 export const SERVER_EN: Dict = Object.assign({}, ...MODULES.map((m) => m.en));
 export const SERVER_PT: Dict = Object.assign({}, ...MODULES.map((m) => m.pt));

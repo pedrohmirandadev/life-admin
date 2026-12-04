@@ -25,11 +25,11 @@ export interface Settings {
   showAllowanceOnHome: boolean;
 }
 
-export type ModuleName = 'finance' | 'vault' | 'reminders' | 'gifts' | 'upkeep';
+export type ModuleName = 'finance' | 'vault' | 'reminders' | 'gifts' | 'upkeep' | 'listings';
 export type TimedKind =
   | 'bill_due' | 'subscription_renewal' | 'goal_deposit' | 'goal_checkin'
   | 'doc_expiry' | 'doc_renewal_start' | 'occasion' | 'buy_gift_by' | 'custom'
-  | 'upkeep_due' | 'renewal_due';
+  | 'upkeep_due' | 'renewal_due' | 'listing_visit';
 
 export interface TimedItem {
   id: string;
@@ -784,3 +784,84 @@ export interface YearReview {
   top_categories: CategorySpend[];
   reviewed_at: string | null;
 }
+
+// ---- v5 listings (house hunting: "Flats for sale" from Chaves na Mão, searched on a tap)
+export type ListingAreaKey = 'guarulhos' | 'north' | 'east';
+export type ListingStatus = 'active' | 'saved' | 'hidden';
+
+export interface Listing {
+  id: string;
+  source: 'chavesnamao';
+  external_id: string;
+  /** The listing url exactly as the service returned it. */
+  url: string;
+  title: string;
+  property_type: string;
+  price_minor: Minor;
+  area_m2: number;
+  bedrooms: number | null;
+  bathrooms: number | null;
+  parking: number | null;
+  city: string;
+  state: string;
+  neighbourhood: string;
+  area_key: ListingAreaKey;
+  /** Full photo url on Chaves na Mão's own host (null when the result had no usable photo path). */
+  image_url: string | null;
+  status: ListingStatus;
+  notes: string | null;
+  /** Monthly condo fee + IPTU, typed in by the user (the search never returns it). */
+  condo_iptu_minor: Minor | null;
+  first_seen_at: string;
+  last_seen_at: string;
+  updated_at: string;
+}
+
+export interface ListingVisit { id: string; listing_id: string; date: ISODate; time: string; notes: string | null; created_at: string }
+
+export interface DownPaymentResult { down_payment_minor: Minor; share: number; ok: boolean; shortfall_minor: Minor }
+
+/** The House plan inputs the down-payment check uses, the same for every listing. */
+export interface DownPaymentBasis { month: MonthKey; fund_minor: Minor; fgts_minor: Minor; use_fgts: boolean; closing_rate: number; min_down_share: number }
+
+export interface ListingView extends Listing {
+  price_per_m2_minor: Minor;
+  /** Signed share against the neighbourhood (or area) median price per m²: -0.18 = 18% below. Null without a median. */
+  vs_area: number | null;
+  score: number;
+  /** Over 60% below the median price per m²: probably a size or price typo; ranked last. */
+  suspect: boolean;
+  near_metro: boolean;
+  is_new: boolean;
+  is_cheaper: boolean;
+  previous_price_minor: Minor | null;
+  down_payment: DownPaymentResult | null;
+  next_visit: ListingVisit | null;
+}
+
+export interface ListingNeighbourhood { neighbourhood: string; area_key: ListingAreaKey; search_url: string | null; total_results: number | null; searched_at: string }
+
+export interface ListingsResponse {
+  /** The best 200 for the filter by rank, plus every saved one beyond them. */
+  listings: ListingView[];
+  /** How many match the filter before that cap. */
+  total_count: number;
+  basis: DownPaymentBasis | null;
+  visits: (ListingVisit & { neighbourhood: string })[];
+  neighbourhoods: ListingNeighbourhood[];
+  hidden_count: number;
+}
+
+export interface ListingCost { system: 'sac' | 'price'; first_installment_minor: Minor; condo_iptu_minor: Minor | null; monthly_total_minor: Minor }
+
+export interface ListingDetail { listing: ListingView; prices: { seen_at: string; price_minor: Minor }[]; visits: ListingVisit[]; cost: ListingCost | null }
+
+export interface ListingIngestBody {
+  area_key: ListingAreaKey;
+  neighbourhood: string;
+  search_url?: string | null;
+  total_results?: number | null;
+  results: unknown[];
+}
+
+export interface ListingIngestResult { stored: number; new: number; cheaper: number; dropped: number }
