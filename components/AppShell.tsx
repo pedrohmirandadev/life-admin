@@ -1,6 +1,7 @@
 'use client';
 
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { flushSync } from 'react-dom';
 import Link from 'next/link';
 import { usePathname, useSearchParams } from 'next/navigation';
 import { ApiError, get, idleTooLong, lastApiActivity, post, setUnauthorizedHandler } from '../lib/api';
@@ -191,7 +192,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     if (confirmResolver.current) { confirmResolver.current(false); confirmResolver.current = null; }
   }, []);
 
-  // Vault auto-lock: after 2 minutes without a tap, or as soon as the app is hidden.
+  // Vault auto-lock: after 2 minutes without a tap, key or scroll, or as soon as the app is hidden.
   const setVaultKey = useCallback((k: CryptoKey | null): void => {
     setVaultKeyState(k);
     if (lockTimer.current) clearTimeout(lockTimer.current);
@@ -203,13 +204,16 @@ export function AppShell({ children }: { children: ReactNode }) {
       if (lockTimer.current) clearTimeout(lockTimer.current);
       lockTimer.current = setTimeout(() => setVaultKeyState(null), VAULT_LOCK_MS);
     };
-    const hide = (): void => { if (document.hidden) setVaultKeyState(null); };
+    // At once, not at React's next turn: a hidden page may be paused right after this event.
+    const hide = (): void => { if (document.hidden) flushSync(() => setVaultKeyState(null)); };
     document.addEventListener('pointerdown', bump, { passive: true });
     document.addEventListener('keydown', bump);
+    document.addEventListener('wheel', bump, { passive: true }); // reading a long PDF on a computer
     document.addEventListener('visibilitychange', hide);
     return () => {
       document.removeEventListener('pointerdown', bump);
       document.removeEventListener('keydown', bump);
+      document.removeEventListener('wheel', bump);
       document.removeEventListener('visibilitychange', hide);
     };
   }, [vaultKey]);

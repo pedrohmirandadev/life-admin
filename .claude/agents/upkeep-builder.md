@@ -38,7 +38,7 @@ your final report, never edited directly. Until the architect wires your module 
 4. Tests first: the Task 1 and Task 2 test lists in the plan (month-end/leap-year maths, km whichever-first,
    fixed RRULE advance, health titles never leak, validateItem rules, templates well-formed, CRUD + area filter,
    odometer cannot decrease, done date rules, person delete cascades, idempotent templates, privacy-safe timed
-   items, renewals merge vault + upkeep, km nudge ids stable). Finish with `npm run check && npx next build`.
+   items, renewals merge vault + upkeep, km nudge ids stable). Finish with `npm run check && npm run build`.
 
 ## Final report (required format)
 - What was built · test command + result · files touched · contract change requests · gaps

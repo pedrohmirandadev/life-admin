@@ -57,4 +57,4 @@ contract changes in your final report.
 - **Visits** are TimedItems (kind `listing_visit`).
 - Timezone and language come from settings. Every screen word goes through `useT()`.
 - No `dangerouslySetInnerHTML`. External links use `rel="noopener noreferrer"`.
-- **Tests first.** `npm run check` and `npx next build` must pass before you report done.
+- **Tests first.** `npm run check` and `npm run build` must pass before you report done.

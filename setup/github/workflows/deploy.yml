@@ -27,7 +27,7 @@ jobs:
       - run: npm ci
       - run: npm run check
       - name: Production build (static export)
-        run: npx next build
+        run: npm run build
 
   deploy:
     needs: test

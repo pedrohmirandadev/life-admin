@@ -1,5 +1,8 @@
 // `npm run dev`: starts the local API (port 8787) and `next dev` (PORT, default 3000) together.
 import { spawn, type ChildProcess } from 'node:child_process';
+import { copyPdfjs } from './copy-pdfjs.ts';
+
+copyPdfjs();
 
 const port = process.env.PORT || '3000';
 const env = { ...process.env, DEV_ALLOWED_ORIGIN: process.env.DEV_ALLOWED_ORIGIN ?? `http://localhost:${port}` };

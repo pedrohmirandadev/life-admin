@@ -25,7 +25,7 @@ echo "→ Type-checking and running tests…"
 npm run check --silent | tail -5
 
 echo "→ Test build of the app…"
-npx next build > /tmp/life-admin-build.log 2>&1 && echo "   build ok" || { echo "   build failed — see /tmp/life-admin-build.log"; exit 1; }
+npm run build > /tmp/life-admin-build.log 2>&1 && echo "   build ok" || { echo "   build failed — see /tmp/life-admin-build.log"; exit 1; }
 
 if [ ! -d .git ]; then
   git init -q && git add -A && git commit -qm "Life Admin v1 (TypeScript + Next.js)" && echo "→ Git repository created."

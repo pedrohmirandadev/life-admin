@@ -87,6 +87,13 @@ all linked to **Apple Calendar**.
   automated collection; the user chose to keep every result anyway). Every returned listing is stored with price history;
   ranked by price/m² vs neighbourhood median + parking + metro neighbourhood; down-payment check from the House plan;
   visits are TimedItems. QuintoAndar/ZAP/VivaReal/OLX/Imovelweb/Loft/Lopes/Netimóveis rejected (blocked or terms).
+- v5.1 **Vault file viewer** (`app/vault/FileView|PdfView|ZoomViewer.tsx`, `lib/file-view.ts`, `lib/pdf.ts`): the file decrypts in
+  memory when a document opens; full screen with pinch zoom; PDFs drawn by Mozilla **pdf.js** (`pdfjs-dist`, exact version, the
+  only front-end library beyond Next/React, loaded only for a PDF). `scripts/copy-pdfjs.ts` copies its worker, fonts, character maps and
+  plain-JS decoders to git-ignored `public/pdfjs` on `npm run dev` / `npm run build` (so never run bare `next build`).
+  No WebAssembly, no scripting, CSP unchanged. Leaving the app = share sheet on touch devices, download on computers.
+  Known limit: leaving with a document open locks the vault, but iOS's app-switcher picture still shows it (seen in Safari
+  on iOS 18.2; `blur` and `visibilitychange` both arrive after the picture is taken). Still to check in the installed app.
 
 ## Code conventions
 - `shared/types.ts` = API types used by both Worker and app. Change it first when an API changes.
