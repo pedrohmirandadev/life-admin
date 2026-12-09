@@ -47,7 +47,7 @@ it under "Contract change requests" in your final report and use a local adapter
    Monday 00:30 America/Sao_Paulo); API shapes, mark/unmark, nudge timing (Sunday 17:59 none, 18:00 one, after done
    none), push text has no amounts and follows uiLanguage, next7 health titles generic, saved = net `cat_savings`
    transfers, unmatched bill listed in tidy.
-6. Finish with `npm run check && npx next build && node scripts/check-i18n.ts app/review`.
+6. Finish with `npm run check && npm run build && node scripts/check-i18n.ts app/review`.
 
 ## Final report (required format)
 - What was built (bullets) · test command + result · files touched

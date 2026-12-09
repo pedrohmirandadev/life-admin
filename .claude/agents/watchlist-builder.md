@@ -39,7 +39,7 @@ Until the architect wires your module (Task 10), test through a local `Router` w
    (search mapping, bearer + pt-BR, BR providers ordered + deduped, no BR → [], 401 → 503, 500/timeout → 502,
    messages never contain the token, add from TMDB, manual add without key, search without key → 503, duplicate →
    409, watched date, rating bounds, TMDB failures, refresh picks only stale want/watching up to the limit).
-   Finish with `npm run check && npx next build`.
+   Finish with `npm run check && npm run build`.
 
 ## Final report (required format)
 - What was built · test command + result · files touched · contract change requests · gaps

@@ -1,8 +1,8 @@
 'use client';
 
-import { Suspense, useEffect, useRef, useState, type FormEvent } from 'react';
+import { Suspense, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { useSearchParams } from 'next/navigation';
-import { del, get, getBytes, post, put } from '../../lib/api';
+import { del, get, post, put } from '../../lib/api';
 import { daysBetween, fmtDate } from '../../lib/format';
 import * as vc from '../../lib/vault-crypto';
 import {
@@ -12,6 +12,8 @@ import type { DocTypeKey, PasskeyInfo, PersonWithNext, PrfEntry, VaultDoc, Vault
 import { useApp, useT } from '../../components/app-context';
 import { str, type Field } from '../../components/FormDialog';
 import { AddRow, Chip, Empty, ErrorCard, Group, Loading, PageHeader, Row, useLoad, type IconName } from '../../components/ui';
+import { FileView } from './FileView';
+import { startHere } from './ZoomViewer';
 
 /** Icon and colour per document type in the list. */
 const DOC_LOOK: Record<DocTypeKey, { icon: IconName; color: string }> = {
@@ -204,38 +206,24 @@ interface DocWithMeta { doc: VaultDoc; meta: VaultMeta }
 function DocView({ item, setup, onEdit, onDelete, onClose }: {
   item: DocWithMeta; setup: VaultSetup; onEdit: () => void; onDelete: () => void; onClose: () => void;
 }) {
-  const { vaultKey, toast } = useApp();
   const t = useT();
+  const { vaultKey } = useApp();
   const { doc: d, meta: m } = item;
+  if (!vaultKey) return null; // locked: gone in the same paint, before the sheet itself closes
   const typeLabel = t(`vault.type.${setup.types[d.type] ? d.type : 'other'}`);
-  const [fileUrl, setFileUrl] = useState<string | null>(null);
-  async function showFile(): Promise<void> {
-    try {
-      if (!vaultKey) throw new Error(t('vault.locked_error'));
-      const cipher = await getBytes(`/api/vault/docs/${d.id}/file`);
-      const plain = await vc.decryptFile(vaultKey, d, cipher);
-      const url = URL.createObjectURL(new Blob([plain], { type: m.mime || 'application/octet-stream' }));
-      setFileUrl(url);
-      setTimeout(() => URL.revokeObjectURL(url), 5 * 60 * 1000);
-    } catch (e) { toast(e instanceof Error ? e.message : t('vault.doc.open_failed'), 'bad'); }
-  }
   return (
     <div className="dialog-body">
-      <h2>{m.title || typeLabel}</h2>
+      <div className="doc-head">
+        <h2 ref={startHere} tabIndex={-1}>{m.title || typeLabel}</h2>
+        <button className="ghost" onClick={onClose}>{t('vault.close')}</button>
+      </div>
       <p className="muted small">{[typeLabel, d.owner_name, d.expiry_date ? t('vault.doc.expires_on', { date: fmtDate(d.expiry_date, { day: 'numeric', month: 'long', year: 'numeric' }) }) : null].filter(Boolean).join(' · ')}</p>
+      {d.file_bytes ? <FileView doc={d} meta={m} /> : null}
       {m.number && <p><strong>{t('vault.doc.number')}</strong>{m.number}</p>}
       {m.notes && <p className="small">{m.notes}</p>}
-      {fileUrl && (
-        <div>
-          {(m.mime || '').startsWith('image/') && <img className="preview" src={fileUrl} alt={m.title || t('vault.doc.fallback_alt')} />}
-          <a className="btn secondary" href={fileUrl} download={m.fileName || 'document'} target="_blank" rel="noopener noreferrer">{t('vault.doc.open_file')}</a>
-        </div>
-      )}
       <div className="actions">
-        {d.file_bytes ? <button onClick={() => void showFile()}>{t('vault.doc.show_file')}</button> : null}
         <button className="secondary" onClick={onEdit}>{t('vault.edit')}</button>
         <button className="danger" onClick={onDelete}>{t('vault.delete')}</button>
-        <button className="ghost" onClick={onClose}>{t('vault.close')}</button>
       </div>
     </div>
   );
@@ -250,12 +238,16 @@ function VaultScreen() {
   const t = useT();
   const { vaultKey, setVaultKey, openForm, toast, confirm, showDialog, closeDialog, today } = app;
   // When the vault locks itself (2-minute timer, app hidden), close any open document or edit sheet:
-  // decrypted content must not stay on screen or in the iOS app-switcher snapshot.
+  // decrypted content must not stay on screen. iOS takes its app-switcher picture before it tells the page anything
+  // (Safari, iOS 18.2), so that picture can still show a document left open; no web event comes early enough to cover it.
+  // A layout effect, so that an edit sheet is gone too before the shell's hide handler returns.
   const hadKey = useRef(!!vaultKey);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (hadKey.current && !vaultKey) closeDialog();
     hadKey.current = !!vaultKey;
   }, [vaultKey, closeDialog]);
+  // The sheet belongs to the app shell and would outlive this screen (Back with a document open), with nothing to close it on lock.
+  useEffect(() => closeDialog, [closeDialog]);
   const { data, error, reload } = useLoad(async () => {
     const setup = await get<VaultSetup>('/api/vault/setup');
     if (!setup.configured || !vaultKey) {

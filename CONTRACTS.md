@@ -578,7 +578,7 @@ push texts contain **no amounts**. Health real titles stay generic unless `show_
 `show_details = 1` and use "Pet care" / "Cuidados do pet" when it's off. **No change to the `upkeep_items.health_kind`
 CHECK** (pet treatments use `'other'`). Every translated screen passes `node scripts/check-i18n.ts <paths>`; Portuguese
 is natural Brazilian Portuguese, not literal. API validation errors and Siri replies stay English (non-goal).
-`npm run check` and `npx next build` pass at the end of every task.
+`npm run check` and `npm run build` pass at the end of every task.
 
 ## Core v4 (architect, Task 0) — implemented
 `shared/types.ts`:
@@ -724,7 +724,7 @@ subscription_suggest); `goal deposit TimedItem title in pt-BR`.
 `app/calendar/**`, `app/shortcuts/**`, fills `lib/i18n/calendar.ts`; ICS calendar name / `X-WR-CALNAME` via
 `worker/i18n/calendar.ts`. Test: `ICS calendar name in pt-BR`. Siri replies stay English.
 
-Each of Tasks 1–8 ends with `npm run check && npx next build && node scripts/check-i18n.ts <their paths>` passing.
+Each of Tasks 1–8 ends with `npm run check && npm run build && node scripts/check-i18n.ts <their paths>` passing.
 
 ## Integration (architect, Task 9 — after QA approves Tasks 1–8)
 - Wiring: `review.register(r, providers)`; `nudgeProviders += review.nudgeProvider`; `push.ts` deep link `review:*` →
